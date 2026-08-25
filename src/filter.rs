@@ -258,16 +258,17 @@ mod tests {
     fn 同梱のサンプル設定は最小限のまま() {
         let config = config_from_file("extrun-config.txt");
 
+        // どの種類でも [file folder] のセパレーターと「ExtRun の設定を作る」が付く
         let expected = [
-            // 画像 2 つ + [file] の「親フォルダを開いて選択」
-            (".png", 3),
-            (".jpg", 3),
-            // テキスト 1 つ + [file]
-            (".txt", 2),
-            // どのセクションにも該当しない拡張子は [file] だけ
-            (".pdf", 1),
-            ("file", 1),
-            ("folder", 2),
+            // 画像 2 つ + [file] の「親フォルダを開いて選択」+ 2
+            (".png", 5),
+            (".jpg", 5),
+            // テキスト 1 つ + [file] + 2
+            (".txt", 4),
+            // どのセクションにも該当しない拡張子は [file] だけ + 2
+            (".pdf", 3),
+            ("file", 3),
+            ("folder", 4),
         ];
 
         for (file_type, count) in expected {
