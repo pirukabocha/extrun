@@ -205,6 +205,7 @@ fn main() {
         }
     };
 
+    let is_default_config = config_override.is_none();
     let Some(config_path) = config_path(config_override) else {
         show_error_dialog("エラー", "実行ファイルの場所を取得できません。");
         std::process::exit(1);
@@ -283,7 +284,10 @@ fn main() {
     };
 
     if parsed.has_error() {
-        show_error_dialog("設定ファイルのエラー", &format_errors(&parsed));
+        show_error_dialog(
+            "設定ファイルのエラー",
+            &format_errors(&parsed, &config_path, is_default_config),
+        );
         std::process::exit(1);
     }
 
@@ -340,8 +344,8 @@ fn format_missing(missing: &[&str]) -> String {
 }
 
 /// パースエラーをダイアログ用の文字列に整形
-fn format_errors(parsed: &config::Parsed) -> String {
-    let mut message = format!("{} に問題があります。\n\n", config::CONFIG_FILE_NAME);
+fn format_errors(parsed: &config::Parsed, config_path: &Path, is_default: bool) -> String {
+    let mut message = format!("{} に問題があります。\n\n", config_path.display());
 
     for (count, diag) in parsed.errors().enumerate() {
         if count == MAX_DIALOG_ERRORS {
@@ -351,7 +355,16 @@ fn format_errors(parsed: &config::Parsed) -> String {
         message.push_str(&format!("{}行目  {}\n", diag.line, diag.message));
     }
 
-    message.push_str("\n詳しくは extrun.exe --check で確認できます。");
+    // 別のファイルを指定していたら、確かめる側にも同じ指定が要る
+    let option = if is_default {
+        String::new()
+    } else {
+        format!(" --config \"{}\"", config_path.display())
+    };
+    message.push_str(&format!(
+        "\n詳しくは extrun.exe --check{} で確認できます。",
+        option
+    ));
     message
 }
 
@@ -365,6 +378,25 @@ mod tests {
 
     fn take_config(args: &[&str]) -> Result<(Option<PathBuf>, Vec<String>), String> {
         take_config_path(args.iter().map(|s| s.to_string()).collect())
+    }
+
+    #[test]
+    fn エラーの案内は実際に読んだファイルを指す() {
+        let parsed = config::parse("[png]\nA | a.exe");
+        let path = Path::new("C:\\test\\別の設定.txt");
+
+        let message = format_errors(&parsed, path, false);
+        assert!(
+            message.starts_with("C:\\test\\別の設定.txt に問題"),
+            "{}",
+            message
+        );
+        assert!(
+            message.contains("--check --config \"C:\\test\\別の設定.txt\""),
+            "{}",
+            message
+        );
+        assert!(!format_errors(&parsed, path, true).contains("--config"));
     }
 
     /// `..` が残ると、最後の要素から取る `$n` が空になる
