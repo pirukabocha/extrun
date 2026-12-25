@@ -9,7 +9,7 @@ ExtRun をソースからビルドする人と、手を入れる人のための�
 - Windows SDK の `rc.exe`（VERSIONINFO の埋め込みに使用。Visual Studio Build Tools を入れていれば揃っています）
 
 ```powershell
-cargo build --release      # target/release/extrun.exe
+cargo build --release      # target/release/extrun.exe と extrun-make.exe
 cargo build                # デバッグビルド（コンソールが残る）
 cargo test
 cargo clippy --all-targets
@@ -21,7 +21,7 @@ cargo fmt --check
 > [!IMPORTANT]
 > **リリースビルドにはコンソールがありません。** `build.rs` がリリース時だけ `/SUBSYSTEM:WINDOWS` を指定するため、`println!` / `eprintln!` の出力はどこにも出ません。同じ理由で、リリースバイナリを PowerShell から起動しても**終了を待たず**、`$LASTEXITCODE` も設定されません。`--check` の終了コードを見るときは `Start-Process -Wait -PassThru` の `ExitCode` を使ってください（コマンドプロンプトは待つので `%errorlevel%` がそのまま使えます）。
 
-Windows 専用です。`menu.rs` / `console.rs` が `windows-sys` を無条件に `use` しているため、他のプラットフォームではコンパイルできません。
+Windows 専用です。大半のモジュールが `windows-sys` を無条件に `use` しているため、他のプラットフォームではコンパイルできません。
 
 ## 依存クレート
 
@@ -53,7 +53,7 @@ extrun/
 │   │   ├── iconpick.rs     #   :icon の番号を一覧から選ぶ画面
 │   │   ├── existing.rs     #   今ある設定ファイルを読む（別名・プレビューの前置き）
 │   │   ├── edits.rs        #   入力欄に Ctrl+A を効かせる
-│   │   └── tips.rs         #   欄ごとのツールチップ
+│   │   ├── tips.rs         #   欄ごとのツールチップ
 │   │   ├── presets.rs      #   対象の種類のひな型
 │   │   └── clip.rs         #   クリップボードとファイル選択
 │   ├── config.rs       # 設定ファイルのパース
@@ -85,7 +85,7 @@ extrun/
 ├── .github/workflows/
 │   ├── ci.yml                  # fmt / clippy / test / 実機テスト / 設定ファイルの --check
 │   └── release.yml             # タグから zip を作って下書き Release に添付
-├── build.rs                    # サブシステムと VERSIONINFO
+├── build.rs                    # サブシステム・VERSIONINFO・extrun-make のマニフェスト
 ├── extrun-config.txt           # 同梱するサンプル設定（最小限）
 ├── CHANGELOG.md
 └── README.md
@@ -151,12 +151,12 @@ extrun-<version>/
 パーサ、日時の書式、プレースホルダーとエスケープの相互作用、入力欄の書式、`--preview` の整形、アイコンのビットマップ、`--check` の各警告、コマンドライン引数の切り出し、そして `tests/fixtures/full-config.txt` から構築されるメニュー構造を検査します。
 
 ```powershell
-cargo test              # 通常のテスト（ライブラリ / バイナリ / doctest）
+cargo test              # 通常のテスト（ライブラリ / extrun / extrun-make / doctest）
 cargo test --lib        # ライブラリだけ（大半のテストはここ）
 cargo test --bin extrun-make  # 設定づくりの組み立てだけ
-cargo test -- --ignored --test-threads=1  # 実機でしか確かめられないもの（ダイアログの表示と :wait の逐次起動）
+cargo test -- --ignored --test-threads=1  # 実機でしか確かめられないもの（ダイアログの表示と操作、:wait の逐次起動）
 ```
 
 テストコードは `cargo test` でのみコンパイルされ、リリースバイナリのサイズに影響しません。
 
-内部の作りについての詳しい注意点（不変条件、なぜその実装なのか）は、リポジトリ直下の `CLAUDE.md` にまとめてあります。
+内部の作りについての詳しい注意点（不変条件、なぜその実装なのか）は、リポジトリ直下の `CLAUDE.md` に、設定づくりのぶんは `src/bin/extrun-make/CLAUDE.md` にまとめてあります。

@@ -207,7 +207,7 @@ mod tests {
 
     #[test]
     fn 対象ごとの項目数が期待どおり() {
-        // extrun-config.txt から構築されるメニューの項目数
+        // tests/fixtures/full-config.txt から構築されるメニューの項目数
         // （セパレーターとサブメニューの中身も数える）
         let expected = [
             (".png", 28),
