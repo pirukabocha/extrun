@@ -8,7 +8,7 @@
 
 use crate::Target;
 use crate::config::MenuItem;
-use crate::menu::to_wide_string;
+use crate::dialog::to_wide;
 use crate::placeholder::{PathPlaceholders, RunContext};
 use std::ptr::null_mut;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -75,8 +75,8 @@ pub(crate) fn confirm_execution(
     let selected = unsafe {
         MessageBoxW(
             null_mut(),
-            to_wide_string(&body).as_ptr(),
-            to_wide_string("ExtRun - 確認").as_ptr(),
+            to_wide(&body).as_ptr(),
+            to_wide("ExtRun - 確認").as_ptr(),
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
         )
     };

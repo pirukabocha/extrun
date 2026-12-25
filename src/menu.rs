@@ -2,22 +2,18 @@
 メニューの作成と表示 (Win32 API版)
 */
 
-use crate::Target;
 use crate::config::{Config, MenuItem, MenuPosition};
 use crate::confirm::{ask_prompts, confirm_execution};
+use crate::dialog::to_wide;
 use crate::filter::filter_menu_items;
 use crate::icon::IconCache;
 use crate::invoke::resolve_invocations;
 use crate::launch::{launch_all, remaining_paths, searched_on_path, show_spawn_error};
 use crate::placeholder::{PathPlaceholders, RunContext};
 use crate::progress;
-use std::collections::HashMap;
-use std::ffi::OsStr;
-use std::iter::once;
-use std::os::windows::ffi::OsStrExt;
+use crate::{Target, show_error_dialog};
 use std::path::PathBuf;
 use std::ptr::null_mut;
-use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HBITMAP, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
@@ -29,54 +25,26 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-/// メニューアクション
-///
-/// `MenuItem` を箱に入れているのは、`Close` との大きさの差を詰めるため。
-/// 項目の数だけ確保が増えるが、いずれにせよ複製しているので誤差の範囲。
-#[derive(Clone)]
-enum MenuAction {
-    ExecuteApp {
-        item: Box<MenuItem>,
-        targets: Arc<Vec<Target>>,
-        /// 起動と起動の間隔（ミリ秒。`Config::delay_of` で解決済み）
-        delay: u32,
-        /// 件数が多いので確認するときの、しきい値（`Config::confirm_over_of` で解決済み）
-        confirm_over: Option<u32>,
-    },
-    Close,
+/// 選ばれたときに実行するもの
+struct MenuAction<'a> {
+    item: &'a MenuItem,
+    /// 起動と起動の間隔（ミリ秒。`Config::delay_of` で解決済み）
+    delay: u32,
+    /// 件数が多いので確認するときの、しきい値（`Config::confirm_over_of` で解決済み）
+    confirm_over: Option<u32>,
 }
 
-/// グローバル状態（メニューIDとアクションのマッピング）
-struct GlobalState {
-    actions: HashMap<u16, MenuAction>,
-    next_id: u16,
-}
+/// 項目に振る ID の先頭。ここからの番号がそのまま `MenuAction` の並びの位置になる
+const FIRST_ID: usize = 1000;
 
-impl GlobalState {
-    fn new() -> Self {
-        GlobalState {
-            actions: HashMap::new(),
-            next_id: 1000, // WM_COMMANDで使用する開始ID
-        }
-    }
-
-    fn add_action(&mut self, action: MenuAction) -> u16 {
-        let id = self.next_id;
-        self.actions.insert(id, action);
-        self.next_id += 1;
-        id
-    }
-}
+/// 「閉じる」の ID（`FIRST_ID` より小さいので、選ばれても何も実行されない）
+const CLOSE_ID: usize = 1;
 
 /// メニューを作成して表示
 pub fn create_and_show_menu(config: &Config, targets: &[Target]) {
     // 自分が前面に出る前の前面ウィンドウ。表示位置の基準に使うので、
     // SetForegroundWindow より前に取らないと自分自身になってしまう
     let owner = unsafe { GetForegroundWindow() };
-
-    // グローバル状態を作成
-    let state = Arc::new(Mutex::new(GlobalState::new()));
-    let shared_targets = Arc::new(targets.to_vec());
 
     // メニュー項目をフィルタリング
     let filtered_apps = filter_menu_items(&config.apps, targets);
@@ -87,8 +55,8 @@ pub fn create_and_show_menu(config: &Config, targets: &[Target]) {
     }
 
     // ウィンドウクラスの登録
-    let class_name = to_wide_string("ExtRunMenuClass");
-    let window_title = to_wide_string("ExtRun");
+    let class_name = to_wide("ExtRunMenuClass");
+    let window_title = to_wide("ExtRun");
     let h_instance = unsafe { GetModuleHandleW(null_mut()) };
 
     let wnd_class = WNDCLASSW {
@@ -140,20 +108,20 @@ pub fn create_and_show_menu(config: &Config, targets: &[Target]) {
 
     // アプリケーションメニューを追加
     let mut icons = IconCache::new(config.settings.icons, point);
+    let mut actions = Vec::new();
     add_menu_items(
         hmenu,
         &filtered_apps,
-        Arc::clone(&shared_targets),
-        &state,
+        targets.len(),
+        &mut actions,
         &mut icons,
         config,
     );
 
     // 閉じるメニューを追加
     append_separator(hmenu);
-    let close_id = state.lock().unwrap().add_action(MenuAction::Close);
     // Esc でも閉じられるので、アクセスキーは予約しない
-    append_menu_item(hmenu, close_id, "閉じる", None);
+    append_menu_item(hmenu, CLOSE_ID, "閉じる", None);
 
     // ウィンドウをフォアグラウンドに設定（メニュー表示のため必要）
     unsafe { SetForegroundWindow(hwnd) };
@@ -187,10 +155,11 @@ pub fn create_and_show_menu(config: &Config, targets: &[Target]) {
     icons.dispose();
 
     // コマンドを実行
-    if cmd != 0 {
-        if let Some(action) = state.lock().unwrap().actions.remove(&(cmd as u16)) {
-            execute_action(action);
-        }
+    if let Some(action) = (cmd as usize)
+        .checked_sub(FIRST_ID)
+        .and_then(|index| actions.get(index))
+    {
+        execute_command(action.item, targets, action.delay, action.confirm_over);
     }
 
     // ウィンドウを破棄
@@ -283,11 +252,11 @@ fn rect_center(rect: &RECT) -> POINT {
 }
 
 /// メニュー項目を追加
-fn add_menu_items(
+fn add_menu_items<'a>(
     hmenu: HMENU,
-    items: &[MenuItem],
-    targets: Arc<Vec<Target>>,
-    state: &Arc<Mutex<GlobalState>>,
+    items: &'a [MenuItem],
+    target_count: usize,
+    actions: &mut Vec<MenuAction<'a>>,
     icons: &mut IconCache,
     config: &Config,
 ) {
@@ -301,23 +270,20 @@ fn add_menu_items(
 
         if item.has_submenu() {
             let submenu = unsafe { CreatePopupMenu() };
-            add_menu_items(
-                submenu,
-                &item.submenu,
-                Arc::clone(&targets),
-                state,
-                icons,
-                config,
-            );
+            add_menu_items(submenu, &item.submenu, target_count, actions, icons, config);
             append_submenu(hmenu, submenu, &item.name, item.accesskey);
         } else {
-            let id = state.lock().unwrap().add_action(MenuAction::ExecuteApp {
-                item: Box::new(item.clone()),
-                targets: Arc::clone(&targets),
+            actions.push(MenuAction {
+                item,
                 delay: config.delay_of(item),
-                confirm_over: config.confirm_over_of(item, targets.len()),
+                confirm_over: config.confirm_over_of(item, target_count),
             });
-            append_menu_item(hmenu, id, &item.name, item.accesskey);
+            append_menu_item(
+                hmenu,
+                FIRST_ID + actions.len() - 1,
+                &item.name,
+                item.accesskey,
+            );
         }
 
         if let Some(bitmap) = icons.bitmap_for(item) {
@@ -340,9 +306,9 @@ fn set_item_bitmap(hmenu: HMENU, position: u32, bitmap: HBITMAP) {
 }
 
 /// メニュー項目を追加（ヘルパー関数）
-fn append_menu_item(hmenu: HMENU, id: u16, name: &str, accesskey: Option<usize>) {
+fn append_menu_item(hmenu: HMENU, id: usize, name: &str, accesskey: Option<usize>) {
     let label = to_label_wide(name, accesskey);
-    unsafe { AppendMenuW(hmenu, MF_STRING, id as usize, label.as_ptr()) };
+    unsafe { AppendMenuW(hmenu, MF_STRING, id, label.as_ptr()) };
 }
 
 /// サブメニューを追加（ヘルパー関数）
@@ -364,7 +330,7 @@ fn append_separator(hmenu: HMENU) {
 fn to_label_wide(name: &str, accesskey: Option<usize>) -> Vec<u16> {
     // 大多数の項目はここで抜ける（`&` を含まず、アクセスキーも無い）
     if accesskey.is_none() && !name.contains('&') {
-        return to_wide_string(name);
+        return to_wide(name);
     }
 
     let mut label = String::with_capacity(name.len() + 2);
@@ -377,12 +343,7 @@ fn to_label_wide(name: &str, accesskey: Option<usize>) -> Vec<u16> {
             label.push('&');
         }
     }
-    to_wide_string(&label)
-}
-
-/// 文字列をワイド文字列に変換
-pub(crate) fn to_wide_string(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(once(0)).collect()
+    to_wide(&label)
 }
 
 /// 先頭項目を選択するために一度だけ発火させるタイマーの ID
@@ -436,23 +397,6 @@ fn send_key(key: VIRTUAL_KEY) {
     };
 }
 
-/// アクションを実行
-fn execute_action(action: MenuAction) {
-    match action {
-        MenuAction::ExecuteApp {
-            item,
-            targets,
-            delay,
-            confirm_over,
-        } => {
-            execute_command(&item, targets.as_slice(), delay, confirm_over);
-        }
-        MenuAction::Close => {
-            // 何もしない
-        }
-    }
-}
-
 /// コマンドを実行
 fn execute_command(item: &MenuItem, targets: &[Target], delay: u32, confirm_over: Option<u32>) {
     if targets.is_empty() {
@@ -504,31 +448,6 @@ fn execute_command(item: &MenuItem, targets: &[Target], delay: u32, confirm_over
     }
 }
 
-/// エラーダイアログを表示
-pub(crate) fn show_error_dialog(title: &str, message: &str) {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
-
-        unsafe {
-            let title_wide = to_wide_string(title);
-            let message_wide = to_wide_string(message);
-
-            MessageBoxW(
-                null_mut(),
-                message_wide.as_ptr(),
-                title_wide.as_ptr(),
-                MB_OK | MB_ICONERROR,
-            );
-        }
-    }
-
-    #[cfg(not(windows))]
-    {
-        eprintln!("{}: {}", title, message);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -570,15 +489,14 @@ mod tests {
 
         let targets = vec![target(".txt")];
         let items = filter_menu_items(&parsed.config.apps, &targets);
-        let state = Arc::new(Mutex::new(GlobalState::new()));
         let hmenu = unsafe { CreatePopupMenu() };
         let mut icons = IconCache::new(mode, POINT { x: 0, y: 0 });
 
         add_menu_items(
             hmenu,
             &items,
-            Arc::new(targets),
-            &state,
+            targets.len(),
+            &mut Vec::new(),
             &mut icons,
             &parsed.config,
         );
@@ -631,12 +549,9 @@ mod tests {
     fn アクセスキーはラベルに戻る() {
         assert_eq!(
             to_label_wide("開く (O)", Some("開く (".len())),
-            to_wide_string("開く (&O)")
+            to_wide("開く (&O)")
         );
-        assert_eq!(
-            to_label_wide("PNG に変換", Some(0)),
-            to_wide_string("&PNG に変換")
-        );
+        assert_eq!(to_label_wide("PNG に変換", Some(0)), to_wide("&PNG に変換"));
     }
 
     /// 表示したい `&` は Win32 に食われないように二重化する
@@ -644,21 +559,18 @@ mod tests {
     fn 名前の中のアンパサンドは二重化される() {
         assert_eq!(
             to_label_wide("Q&A のかたち", None),
-            to_wide_string("Q&&A のかたち")
+            to_wide("Q&&A のかたち")
         );
         // アクセスキーと素の `&` は同居できる
         assert_eq!(
             to_label_wide("Q&A (X)", Some("Q&A (".len())),
-            to_wide_string("Q&&A (&X)")
+            to_wide("Q&&A (&X)")
         );
     }
 
     /// `&` もアクセスキーも無い名前は組み立てを通さない（大多数の項目）
     #[test]
     fn アクセスキーのない名前はそのまま() {
-        assert_eq!(
-            to_label_wide("メモ帳で開く", None),
-            to_wide_string("メモ帳で開く")
-        );
+        assert_eq!(to_label_wide("メモ帳で開く", None), to_wide("メモ帳で開く"));
     }
 }

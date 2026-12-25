@@ -1,60 +1,19 @@
 /*!
-クリップボードとファイル選択
+ファイル選択と、設定ファイルを開く
 
-**このツールが外の世界に触れるのはこの 2 つだけ。**
-設定ファイルには書き戻さないので、作ったものはクリップボード経由で渡す。
+設定ファイルには書き戻さないので、作ったものはクリップボード経由で渡す
+（置くのは本体と同じ `extrun::copy_to_clipboard`）。
 */
 
 use std::path::Path;
 
 use extrun::dialog::to_wide;
-use windows_sys::Win32::Foundation::{HANDLE, HWND};
-use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-};
-use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-const CF_UNICODETEXT: u32 = 13;
-
-/// 文字列をクリップボードへ置く
-///
-/// `progress.rs` が中止したときに残りのパスを渡すのと同じ手順。
-/// **置き換えるので、書き込みに成功してから空にする。**
-pub fn copy(hwnd: HWND, text: &str) -> bool {
-    let wide = to_wide(text);
-    let bytes = std::mem::size_of_val(&wide[..]);
-
-    unsafe {
-        if OpenClipboard(hwnd) == 0 {
-            return false;
-        }
-
-        let handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
-        if handle.is_null() {
-            CloseClipboard();
-            return false;
-        }
-
-        let buffer = GlobalLock(handle) as *mut u16;
-        if buffer.is_null() {
-            CloseClipboard();
-            return false;
-        }
-        std::ptr::copy_nonoverlapping(wide.as_ptr(), buffer, wide.len());
-        GlobalUnlock(handle);
-
-        EmptyClipboard();
-        let placed = !SetClipboardData(CF_UNICODETEXT, handle as HANDLE).is_null();
-        CloseClipboard();
-
-        placed
-    }
-}
 
 /// 実行ファイルを選ばせる
 ///

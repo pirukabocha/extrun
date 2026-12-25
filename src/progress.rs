@@ -31,17 +31,11 @@ use crate::dialog::{
     self, ATOM_BUTTON, ATOM_STATIC, BUTTON_HEIGHT, BUTTON_WIDTH, MARGIN, STYLE_BUTTON,
     STYLE_DEFAULT_BUTTON, STYLE_STATIC, push_header, push_item, to_dword_buffer, to_wide,
 };
+use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
-use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-};
-use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
-
-/// クリップボードの書式（`windows-sys` が `Win32_System_Ole` を有効にしないと出さない）
-const CF_UNICODETEXT: u32 = 13;
 
 /// コントロール ID（`IDOK` = 1 / `IDCANCEL` = 2 と重ならない値）
 const ID_STATUS: u16 = 100;
@@ -177,6 +171,7 @@ pub fn run(
 
     let selected = dialog::show_modal(
         &template,
+        null_mut(),
         Some(dialog_proc),
         &mut data as *mut ProgressData as LPARAM,
     );
@@ -540,6 +535,7 @@ pub fn show_summary(outcome: Outcome, started: usize, total: usize, remaining: &
 
     let selected = dialog::show_modal(
         &template,
+        null_mut(),
         Some(summary_proc),
         &mut data as *mut SummaryData as LPARAM,
     );
@@ -627,7 +623,7 @@ unsafe extern "system" fn summary_proc(
                 if control == ID_COPY {
                     let pointer = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SummaryData;
                     if !pointer.is_null() {
-                        let copied = copy_to_clipboard(hwnd, &(*pointer).paths);
+                        let copied = crate::copy_to_clipboard(hwnd, &(*pointer).paths);
                         // 押した結果が見えないと、コピーされたのか分からない
                         set_text(
                             hwnd,
@@ -655,47 +651,9 @@ unsafe extern "system" fn summary_proc(
     }
 }
 
-/// 文字列をクリップボードに置く
-///
-/// 置けたらクリップボードが確保した領域の持ち主になるので、こちらでは解放しない。
-/// 失敗したぶんは解放しないまま残るが、ExtRun はこの直後に終了するので実害は無い
-/// （`GlobalFree` はこの用途のためだけに `windows-sys` の定義を増やすことになる）。
-fn copy_to_clipboard(hwnd: HWND, text: &str) -> bool {
-    let wide = to_wide(text);
-    let bytes = std::mem::size_of_val(&wide[..]);
-
-    unsafe {
-        if OpenClipboard(hwnd) == 0 {
-            return false;
-        }
-
-        let handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
-        if handle.is_null() {
-            CloseClipboard();
-            return false;
-        }
-
-        let buffer = GlobalLock(handle) as *mut u16;
-        if buffer.is_null() {
-            CloseClipboard();
-            return false;
-        }
-        std::ptr::copy_nonoverlapping(wide.as_ptr(), buffer, wide.len());
-        GlobalUnlock(handle);
-
-        // 置き換えるので、書き込みに成功してから空にする
-        EmptyClipboard();
-        let placed = !SetClipboardData(CF_UNICODETEXT, handle as HANDLE).is_null();
-        CloseClipboard();
-
-        placed
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ptr::null_mut;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindow, PostMessageW};

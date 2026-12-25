@@ -35,7 +35,7 @@ use std::ffi::OsStr;
 use std::iter::once;
 use std::os::windows::ffi::OsStrExt;
 use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::LPARAM;
+use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -233,6 +233,7 @@ pub fn to_dword_buffer(words: &[u16]) -> Vec<u32> {
     buffer
 }
 
+/// Win32 に渡す NUL 終端の UTF-16 にする
 pub fn to_wide(text: &str) -> Vec<u16> {
     OsStr::new(text).encode_wide().chain(once(0)).collect()
 }
@@ -242,12 +243,16 @@ pub fn to_wide(text: &str) -> Vec<u16> {
 /// 戻り値は `EndDialog` に渡された値。組み立てを誤ると `-1` が返るので、
 /// 呼び出し側はそれを黙って捨てずに理由を見せること（「選んだのに何も
 /// 起きない」になって原因が追えなくなる）。
-pub fn show_modal(template: &[u32], proc: DLGPROC, data: LPARAM) -> isize {
+///
+/// `owner` は下に敷くウィンドウ（無ければ null）。
+// `HWND` は参照しない番号で、無効な値なら Win32 側が失敗を返す
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn show_modal(template: &[u32], owner: HWND, proc: DLGPROC, data: LPARAM) -> isize {
     unsafe {
         DialogBoxIndirectParamW(
             GetModuleHandleW(null_mut()),
             template.as_ptr() as *const DLGTEMPLATE,
-            null_mut(),
+            owner,
             proc,
             data,
         )

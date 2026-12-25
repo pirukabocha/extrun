@@ -48,7 +48,9 @@ pub(crate) mod launch;
 pub(crate) mod progress;
 pub(crate) mod prompt;
 
+use dialog::to_wide;
 use std::path::PathBuf;
+use windows_sys::Win32::Foundation::HWND;
 
 /// ターゲットファイル/フォルダの情報
 #[derive(Debug, Clone)]
@@ -80,14 +82,11 @@ impl Target {
 /// リリースビルドにはコンソールが無いので、`eprintln!` はどこにも出ない。
 /// ユーザーに何かを伝える手段はこれと `console.rs` の 2 つだけ。
 pub fn show_error_dialog(title: &str, message: &str) {
-    use std::ffi::OsStr;
-    use std::iter::once;
-    use std::os::windows::ffi::OsStrExt;
     use std::ptr::null_mut;
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MessageBoxW};
 
-    let title_wide: Vec<u16> = OsStr::new(title).encode_wide().chain(once(0)).collect();
-    let message_wide: Vec<u16> = OsStr::new(message).encode_wide().chain(once(0)).collect();
+    let title_wide = to_wide(title);
+    let message_wide = to_wide(message);
 
     unsafe {
         MessageBoxW(
@@ -96,5 +95,55 @@ pub fn show_error_dialog(title: &str, message: &str) {
             title_wide.as_ptr(),
             MB_OK | MB_ICONWARNING,
         );
+    }
+}
+
+/// 文字列をクリップボードに置く
+///
+/// 置けたらクリップボードが確保した領域の持ち主になるので、こちらでは解放しない。
+/// 失敗したぶんは解放しないまま残るが、めったに起きず量も小さい
+/// （`GlobalFree` はこの用途のためだけに `windows-sys` の定義を増やすことになる）。
+// `HWND` は参照しない番号で、無効な値なら Win32 側が失敗を返す
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn copy_to_clipboard(hwnd: HWND, text: &str) -> bool {
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{
+        GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
+    };
+
+    /// `windows-sys` が `Win32_System_Ole` を有効にしないと出さない
+    const CF_UNICODETEXT: u32 = 13;
+
+    let wide = to_wide(text);
+    let bytes = std::mem::size_of_val(&wide[..]);
+
+    unsafe {
+        if OpenClipboard(hwnd) == 0 {
+            return false;
+        }
+
+        let handle = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if handle.is_null() {
+            CloseClipboard();
+            return false;
+        }
+
+        let buffer = GlobalLock(handle) as *mut u16;
+        if buffer.is_null() {
+            CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), buffer, wide.len());
+        GlobalUnlock(handle);
+
+        // 置き換えるので、書き込みに成功してから空にする
+        EmptyClipboard();
+        let placed = !SetClipboardData(CF_UNICODETEXT, handle as HANDLE).is_null();
+        CloseClipboard();
+
+        placed
     }
 }

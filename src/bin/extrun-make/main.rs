@@ -155,6 +155,7 @@ fn main() {
 
     let result = show_modal(
         &template.words,
+        null_mut(),
         Some(dialog_proc),
         &mut app as *mut App as LPARAM,
     );
@@ -334,7 +335,7 @@ unsafe fn command(hwnd: HWND, app: &mut App, id: u16, notify: u32) -> isize {
 
             ID_COPY => {
                 let text = app.form.to_config();
-                if clip::copy(hwnd, &text) {
+                if extrun::copy_to_clipboard(hwnd, &text) {
                     // 押したことが分かるように、欄の中身を選択して見せる
                     let output = GetDlgItem(hwnd, ID_OUTPUT as i32);
                     SendMessageW(output, EM_SETSEL, 0, -1);

@@ -14,7 +14,7 @@
 pub(crate) const SPECIALS: &[u8] = b"^@$|:>+-#[]&";
 
 /// BOM を読み飛ばして UTF-8 として解釈する
-pub(crate) fn decode_utf8(bytes: &[u8]) -> Option<String> {
+pub fn decode_utf8(bytes: &[u8]) -> Option<String> {
     let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     String::from_utf8(body.to_vec()).ok()
 }

@@ -10,6 +10,7 @@ use crate::dialog::{
     STYLE_BUTTON, STYLE_COMBOBOX, STYLE_DEFAULT_BUTTON, STYLE_EDIT, STYLE_STATIC, push_header,
     push_item, to_dword_buffer, to_wide,
 };
+use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -210,6 +211,7 @@ fn show_dialog(message: &str, problem: Option<&str>, default_value: &str) -> Opt
 
     let selected = dialog::show_modal(
         &template,
+        null_mut(),
         Some(dialog_proc),
         &mut data as *mut PromptData as LPARAM,
     );
@@ -256,6 +258,7 @@ fn ask_from_list(message: &str, spec: &str) -> Option<String> {
 
     let result = dialog::show_modal(
         &template,
+        null_mut(),
         Some(list_dialog_proc),
         &mut data as *mut ListData as LPARAM,
     );
@@ -775,7 +778,6 @@ pub fn prompts(text: &str) -> Vec<Prompt<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ptr::null_mut;
 
     /// 書かれた入力欄の元の文字列（`RunContext` の見出しになるもの）
     #[test]

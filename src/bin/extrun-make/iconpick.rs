@@ -39,7 +39,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use extrun::config;
 use extrun::dialog::{
     ATOM_BUTTON, ATOM_EDIT, ATOM_STATIC, BUTTON_HEIGHT, MARGIN, STYLE_BUTTON, STYLE_DEFAULT_BUTTON,
-    STYLE_EDIT, STYLE_STATIC, push_header, push_item, to_dword_buffer, to_wide,
+    STYLE_EDIT, STYLE_STATIC, push_header, push_item, show_modal, to_dword_buffer, to_wide,
 };
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -262,7 +262,7 @@ pub fn pick(owner: HWND, current: &str, app: &str, prefix: &str) -> Option<Strin
     };
 
     let template = build_template();
-    let result = show_modal_with_owner(
+    let result = show_modal(
         &template,
         owner,
         Some(dialog_proc),
@@ -275,23 +275,6 @@ pub fn pick(owner: HWND, current: &str, app: &str, prefix: &str) -> Option<Strin
     }
 
     picker.picked
-}
-
-/// オーナー付きでモーダルを出す
-///
-/// `dialog::show_modal` はオーナーを取らない。**アイコンの画面はメイン画面の
-/// 上に出す**必要があるので、ここだけ自前で呼ぶ。
-fn show_modal_with_owner(template: &[u32], owner: HWND, proc: DLGPROC, data: LPARAM) -> isize {
-    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    unsafe {
-        DialogBoxIndirectParamW(
-            GetModuleHandleW(null_mut()),
-            template.as_ptr() as *const DLGTEMPLATE,
-            owner,
-            proc,
-            data,
-        )
-    }
 }
 
 // ---------------------------------------------------------------------------

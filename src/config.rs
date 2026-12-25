@@ -828,7 +828,6 @@ fn split_keyword(rest: &str) -> (&str, &str) {
     }
 }
 
-/// `@名前 = 値` なら名前と値を返す
 /// `@名前 = 値` の行なら名前と値を返す
 ///
 /// **`extrun-make` の「別名を挿入」もここを呼ぶ。** 別名の定義をどう見分けるかを
@@ -1441,7 +1440,7 @@ fn parse_extensions(
         push_unique(&mut result, ext);
     }
 
-    // 空の `extensions` は「すべて対象」の意味になる（menu.rs）。引き切ると
+    // 空の `extensions` は「すべて対象」の意味になる（filter.rs）。引き切ると
     // 「その拡張子を外す」つもりが「すべての対象で出る」という正反対の結果に
     // なり、しかも黙って起きるので警告する
     if result.is_empty() && !inherited.is_empty() {
@@ -1462,7 +1461,6 @@ fn push_unique(list: &mut Vec<String>, value: String) {
     }
 }
 
-/// 引数を空白区切りで分解する（引用符で空白を含められる）
 #[cfg(test)]
 mod icon_tests {
     use super::*;

@@ -20,6 +20,7 @@
 use std::path::PathBuf;
 
 use extrun::config::{self, MenuItem};
+use extrun::text::decode_utf8;
 
 /// 別名 1 つぶん
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,7 +83,7 @@ impl Existing {
         let Ok(bytes) = std::fs::read(&path) else {
             return Existing::empty();
         };
-        let Some(text) = decode(&bytes) else {
+        let Some(text) = decode_utf8(&bytes) else {
             return Existing::empty();
         };
 
@@ -284,12 +285,6 @@ fn default_path() -> Option<PathBuf> {
             .parent()?
             .join(config::CONFIG_FILE_NAME),
     )
-}
-
-/// BOM を読み飛ばして UTF-8 として解釈する
-fn decode(bytes: &[u8]) -> Option<String> {
-    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    String::from_utf8(body.to_vec()).ok()
 }
 
 /// `@名前 = 値` の行を書かれた順に集める

@@ -7,9 +7,10 @@
 */
 
 use crate::Target;
+use crate::dialog::to_wide;
 use crate::invoke::Invocation;
-use crate::menu::{show_error_dialog, to_wide_string};
 use crate::progress;
+use crate::show_error_dialog;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::ptr::null_mut;
@@ -292,10 +293,10 @@ fn spawn_elevated(
         CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32);
     });
 
-    let verb = to_wide_string("runas");
-    let file = to_wide_string(&program);
-    let parameters_wide = to_wide_string(&parameters);
-    let directory = to_wide_string(working_dir);
+    let verb = to_wide("runas");
+    let file = to_wide(&program);
+    let parameters_wide = to_wide(&parameters);
+    let directory = to_wide(working_dir);
 
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
@@ -526,6 +527,20 @@ pub(crate) fn show_spawn_error(exe_path: &Path, reasons: &[String]) {
 pub const INTERPRETER_HINT: &str =
     "スクリプトは直接起動できません。powershell.exe -File や wscript.exe を経由してください";
 
+/// 区切りを含まない名前か（`CreateProcess` が PATH から探す）
+///
+/// `notepad.exe` のように書かれた実行ファイルは、`Command` に渡せば PATH から
+/// 見つかる。**起動する前に存在を確かめてはいけない** — `Path::exists()` は
+/// カレントフォルダを基準に解決するので、PATH にあるものを「見つかりません」と
+/// 撥ねてしまう。`--check` が相対パスの存在を確認しないのと同じ線引き。
+///
+/// 見つからなければ `spawn()` が失敗し、いつもの起動失敗ダイアログが出る。
+pub(crate) fn searched_on_path(exe_path: &Path) -> bool {
+    exe_path
+        .parent()
+        .is_none_or(|parent| parent.as_os_str().is_empty())
+}
+
 /// `CreateProcess` が実行ファイルとして起動できない拡張子か
 ///
 /// `Command::spawn` は `CreateProcess` なので、関連付けを見て起動する
@@ -543,22 +558,6 @@ pub const INTERPRETER_HINT: &str =
 /// `powershell.exe` と `pwsh.exe` のどちらを指すかもウィンドウの出し方も
 /// 決められないため。ExtRun が代われない選択は利用者に残す。
 ///
-/// 区切りを含まない名前か（`CreateProcess` が PATH から探す）
-///
-/// `notepad.exe` のように書かれた実行ファイルは、`Command` に渡せば PATH から
-/// 見つかる。**起動する前に存在を確かめてはいけない** — `Path::exists()` は
-/// カレントフォルダを基準に解決するので、PATH にあるものを「見つかりません」と
-/// 撥ねてしまう。`--check` が相対パスの存在を確認しないのと同じ線引き。
-///
-/// 見つからなければ `spawn()` が失敗し、いつもの起動失敗ダイアログが出る。
-pub(crate) fn searched_on_path(exe_path: &Path) -> bool {
-    // `is_none_or` は Rust 1.82 から。`rust-version` は 1.77.2 に留めてある
-    match exe_path.parent() {
-        Some(parent) => parent.as_os_str().is_empty(),
-        None => true,
-    }
-}
-
 /// 実行時の失敗ダイアログと `--check` の警告が同じ判断をするよう、表はここ
 /// 1 か所に置く。
 pub fn needs_interpreter(exe_path: &Path) -> bool {
