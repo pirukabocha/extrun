@@ -342,15 +342,17 @@ fn is_batch_file(exe_path: &Path) -> bool {
     name.ends_with(".bat") || name.ends_with(".cmd")
 }
 
-/// 名前だけの実行ファイルを、管理者として起動する前にフルパスへ直す
+/// 管理者として起動する前に、実行ファイルをフルパスへ直す
 ///
 /// `ShellExecuteExW` も `cmd.exe` も**作業フォルダを先に探す**。`:dir $d` のような
 /// 項目では、選んだファイルの隣にある同じ名前のものが管理者権限で走りうる。
-/// `Command` と同じく作業フォルダは見ずに、exe の隣と PATH だけから探す。
-/// 拡張子を補った結果がバッチかどうかも、ここで決まる。
+/// `Command` と同じく作業フォルダは見ずに、exe の隣と PATH だけから探し、
+/// **見つからなければ名前のまま渡さずに断る。** 拡張子を補った結果がバッチか
+/// どうかも、ここで決まる。
 fn resolve_for_admin(exe_path: &Path) -> Result<PathBuf, String> {
     if !searched_on_path(exe_path) {
-        return Ok(exe_path.to_path_buf());
+        // 起動前の存在確認と同じ、カレントフォルダ基準で固定する
+        return std::path::absolute(exe_path).map_err(|error| error.to_string());
     }
 
     let beside = std::env::current_exe()
@@ -363,30 +365,22 @@ fn resolve_for_admin(exe_path: &Path) -> Result<PathBuf, String> {
         &[".com", ".exe", ".bat", ".cmd"]
     };
 
-    for dir in beside.into_iter().chain(std::env::split_paths(&path)) {
+    beside
+        .into_iter()
+        .chain(std::env::split_paths(&path))
         // PATH に書かれた相対パスはカレントフォルダ次第なので使わない
-        if !dir.is_absolute() {
-            continue;
-        }
-        for extension in extensions {
-            let mut name = exe_path.as_os_str().to_os_string();
-            name.push(extension);
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-    }
-
-    if is_batch_file(exe_path) {
-        return Err("バッチファイルが PATH に見つかりません".to_string());
-    }
-    // `chrome` のように、PATH ではなくレジストリ（App Paths）で見つかるものがある。
-    // 拡張子を決めておけば、作業フォルダのバッチを拾うことはない
-    if exe_path.extension().is_none() {
-        return Ok(exe_path.with_extension("exe"));
-    }
-    Ok(exe_path.to_path_buf())
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| {
+            extensions.iter().map(move |extension| {
+                let mut name = exe_path.as_os_str().to_os_string();
+                name.push(extension);
+                dir.join(name)
+            })
+        })
+        .find(|candidate| candidate.is_file())
+        .ok_or_else(|| {
+            "PATH に見つかりません。:admin の項目ではフルパスで書いてください".to_string()
+        })
 }
 
 /// Windows に入っている `cmd.exe` のフルパス
@@ -653,9 +647,12 @@ mod tests {
         assert!(cmd.to_string_lossy().to_lowercase().ends_with("cmd.exe"));
 
         assert!(resolve_for_admin(Path::new("extrun-無い.bat")).is_err());
-        assert_eq!(
-            resolve_for_admin(Path::new("extrun-無い")),
-            Ok(PathBuf::from("extrun-無い.exe"))
+        assert!(resolve_for_admin(Path::new("extrun-無い")).is_err());
+        // 相対パスも、起動の時点で別の場所を指さないように固定する
+        assert!(
+            resolve_for_admin(Path::new("t\\a.exe"))
+                .expect("直せる")
+                .is_absolute()
         );
         // 場所まで書いてあるものはそのまま
         assert_eq!(
