@@ -926,6 +926,7 @@ fn parse_setting(
         ("delay", item.delay.is_some()),
         ("admin", item.admin.is_some()),
         ("wait", item.wait.is_some()),
+        ("when", item.when.is_some()),
     ] {
         if present {
             diags.push(Diag::error(
@@ -2822,6 +2823,17 @@ mod wait_tests {
     }
 
     /// `:wait` は項目ごとの使い方の指定なので、全体の既定値を持たない
+    /// 書ける場所が違うものは、名前付きフィールドの種類によらずエラーにする
+    #[test]
+    fn グローバル設定の中では_when_を使えない() {
+        let parsed = parse("[extrun]\nicons = auto\n :when single\n[.txt]\nA | a.exe");
+        assert!(
+            parsed
+                .errors()
+                .any(|d| d.message.contains("[extrun] の中では :when"))
+        );
+    }
+
     #[test]
     fn 設定セクションには書けない() {
         let messages = error_messages("[extrun]\ndelay = 100\n :wait");
