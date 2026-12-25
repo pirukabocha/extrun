@@ -318,8 +318,38 @@ impl Document {
         self.blocks.splice(index..index, kept);
     }
 
-    /// 中身ごと写しを作り、すぐ後ろに置く。戻り値は写しの位置
-    pub fn duplicate(&mut self, index: usize) -> usize {
+    /// 中にある項目の数（別名は数えない）
+    pub fn inside(&self, index: usize) -> usize {
+        self.subtree(index)
+            .skip(1)
+            .filter(|i| self.blocks[*i].level().is_some())
+            .count()
+    }
+
+    /// 見出しだけを消して、中身を別の見出しの最後へ移す。戻り値は移した先の見出し
+    pub fn merge_into(&mut self, index: usize, target: usize) -> usize {
+        let range = self.subtree(index);
+        let count = range.len();
+        let to = self.subtree(target).end;
+        let moved: Vec<Block> = self.blocks.drain(range).skip(1).collect();
+        let shifted = |at: usize| if at > index { at - count } else { at };
+        let (to, target) = (shifted(to), shifted(target));
+        self.blocks.splice(to..to, moved);
+        target
+    }
+
+    /// サブメニューの親だけを消して、中身を 1 つ外側に出す
+    pub fn unwrap_submenu(&mut self, index: usize) {
+        for i in self.subtree(index).skip(1) {
+            if let Kind::Item(depth) = self.blocks[i].kind {
+                self.blocks[i].set_depth(depth - 1);
+            }
+        }
+        self.blocks.remove(index);
+    }
+
+    /// 写しを作り、すぐ後ろに置く。戻り値は写しの位置
+    pub fn duplicate(&mut self, index: usize, with_contents: bool) -> usize {
         let range = self.subtree(index);
         let end = range.end;
         // 別名まで写すと、重複した定義になる
@@ -328,6 +358,9 @@ impl Document {
             .filter(|block| block.kind != Kind::Other)
             .cloned()
             .collect();
+        if !with_contents {
+            copy.truncate(1);
+        }
         // 上の説明まで 2 つ並べない
         copy[0].lead.retain(|line| line.trim().is_empty());
         self.blocks.splice(end..end, copy);
@@ -688,17 +721,64 @@ mod tests {
         assert!(doc.alias_blocks().is_empty());
 
         let mut doc = Document::parse(本文);
-        doc.duplicate(0);
+        doc.duplicate(0, true);
         assert_eq!(名前(&doc), ["A", "B", "A", "B", "C"]);
     }
 
     #[test]
     fn 複製は中身ごとすぐ後ろに入る() {
         let mut doc = Document::parse(見本);
-        doc.duplicate(位置(&doc, "縮小"));
+        doc.duplicate(位置(&doc, "縮小"), true);
         assert_eq!(
             名前(&doc)[3..],
             [">---", ">縮小", ">>半分", ">縮小", ">>半分", "中を見る"]
+        );
+    }
+
+    /// 見出しだけの写しは、元の中身の後ろに空で入る
+    #[test]
+    fn 見出しだけを複製できる() {
+        let mut doc = Document::parse("[.png]\r\nA | a.exe\r\n[.txt]\r\nB | b.exe\r\n");
+        assert_eq!(doc.duplicate(0, false), 2);
+        assert_eq!(
+            doc.render(),
+            "[.png]\r\nA | a.exe\r\n[.png]\r\n[.txt]\r\nB | b.exe\r\n"
+        );
+    }
+
+    #[test]
+    fn 見出しだけを消して中身を別の見出しへ移せる() {
+        // 後ろへ。`[extrun]` を越えても、中身が設定として読まれない
+        let mut doc = Document::parse(見本);
+        let 先 = doc.merge_into(位置(&doc, "[.png]"), 位置(&doc, "[folder]"));
+        assert_eq!(先, 位置(&doc, "[folder]"));
+        let 後 = [
+            "中を見る",
+            "開く",
+            "変換",
+            ">JPEG に",
+            ">---",
+            ">縮小",
+            ">>半分",
+        ];
+        assert_eq!(名前(&doc), 後);
+        assert!(!doc.render().contains("[.png]"));
+
+        // 前へ
+        let mut doc = Document::parse(見本);
+        let 先 = doc.merge_into(位置(&doc, "[folder]"), 位置(&doc, "[.png]"));
+        assert_eq!(先, 位置(&doc, "[.png]"));
+        assert_eq!(名前(&doc).last().unwrap(), "中を見る");
+        assert!(!doc.render().contains("[folder]"));
+    }
+
+    #[test]
+    fn サブメニューの親だけを消すと中身が外に出る() {
+        let mut doc = Document::parse(見本);
+        doc.unwrap_submenu(位置(&doc, "変換"));
+        assert_eq!(
+            名前(&doc),
+            ["開く", "JPEG に", "---", "縮小", ">半分", "中を見る"]
         );
     }
 

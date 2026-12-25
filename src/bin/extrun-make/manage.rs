@@ -16,16 +16,18 @@ use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 use extrun::config::{self, MenuItem};
 use extrun::dialog::*;
 use extrun::text::escape_name;
 use extrun::{Target, check, filter, menu};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{COLOR_WINDOW, GetSysColor, InvalidateRect};
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, IsWindowEnabled, SetFocus, VK_DELETE,
+    GetFocus, GetKeyState, IsWindowEnabled, SetFocus, VK_CONTROL, VK_DELETE, VK_MENU,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -65,6 +67,8 @@ const ID_ALIASES: u16 = 131;
 const ID_OPEN: u16 = 132;
 const ID_RELOAD: u16 = 133;
 const ID_SAVE: u16 = 134;
+const ID_UNDO: u16 = 135;
+const ID_REDO: u16 = 136;
 
 /// 木で選んでいるものが変わった（`WM_NOTIFY` から自分宛に投げ直す）
 ///
@@ -91,6 +95,9 @@ const GROUP_TOP: i16 = 11;
 const GROUP_BOTTOM: i16 = 4;
 const WIDTH: i16 = MARGIN * 3 + TREE_W + SIDE_W;
 
+/// ある時点の内容と、選んでいたもの
+type Snapshot = (Document, Option<usize>);
+
 struct App {
     store: Store,
     doc: Document,
@@ -102,6 +109,9 @@ struct App {
     warnings: Vec<(usize, String)>,
     /// 木に並んでいるもの（項目の位置と、木の側の目印）
     nodes: Vec<(usize, HTREEITEM)>,
+    /// 「元に戻す」と「やり直す」の行き先（新しいものほど後ろ。読み直すと消える）
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
 }
 
 impl App {
@@ -123,7 +133,31 @@ impl App {
             broken: (!errors.is_empty()).then(|| errors.join("\r\n")),
             warnings: Vec::new(),
             nodes: Vec::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
         }
+    }
+
+    /// 新しい内容に替え、今の内容を「元に戻す」の行き先にする
+    fn replace(&mut self, doc: Document, selected: Option<usize>) {
+        // 何も変わらない操作で、押しても動かない「元に戻す」を作らない
+        if doc.render() != self.doc.render() {
+            self.undo.push((self.doc.clone(), selected));
+            self.redo.clear();
+        }
+        self.doc = doc;
+    }
+
+    /// 1 つ戻す（`back`）か進める。`selected` は今選んでいるもの。
+    /// 戻り値は選び直すもの。行き先が無ければ `None`
+    fn travel(&mut self, back: bool, selected: Option<usize>) -> Option<Option<usize>> {
+        let (from, to) = match back {
+            true => (&mut self.undo, &mut self.redo),
+            false => (&mut self.redo, &mut self.undo),
+        };
+        let (doc, wanted) = from.pop()?;
+        to.push((std::mem::replace(&mut self.doc, doc), selected));
+        Some(wanted)
     }
 
     fn dirty(&self) -> bool {
@@ -155,12 +189,22 @@ pub fn run() {
         });
     }
 
+    // どのボタンにフォーカスがあっても Ctrl+Z / Ctrl+Y を拾う
+    let hook = unsafe {
+        SetWindowsHookExW(
+            WH_MSGFILTER,
+            Some(catch_shortcut),
+            null_mut(),
+            GetCurrentThreadId(),
+        )
+    };
     show_dialog(
         null_mut(),
         &template(),
         Some(dialog_proc),
         &mut app as *mut App as LPARAM,
     );
+    unsafe { UnhookWindowsHookEx(hook) };
 }
 
 fn open() -> Result<App, String> {
@@ -307,6 +351,7 @@ fn template() -> Vec<u32> {
         (
             "設定ファイル全体",
             &[
+                &[(ID_UNDO, "元に戻す"), (ID_REDO, "やり直す")],
                 &[(ID_SETTINGS, "全体設定...")],
                 &[(ID_ALIASES, "別名...")],
                 &[(ID_OPEN, "テキストで開く"), (ID_RELOAD, "読み直す")],
@@ -388,6 +433,44 @@ fn template() -> Vec<u32> {
 // ダイアログ手続き
 // ---------------------------------------------------------------------------
 
+/// 一覧の画面（`catch_shortcut` が、上に開いた画面と見分けるため）
+static MAIN: AtomicIsize = AtomicIsize::new(0);
+
+/// Ctrl+Z / Ctrl+Y を「元に戻す」「やり直す」に替える
+///
+/// 自前のメッセージループが無くアクセラレータを使えないので、ダイアログの
+/// ループが配る前のメッセージを覗く。
+unsafe extern "system" fn catch_shortcut(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        if code == MSGF_DIALOGBOX as i32 {
+            let message = &*(lparam as *const MSG);
+            let main = MAIN.load(Ordering::Relaxed) as HWND;
+            let held = |key: u16| GetKeyState(key as i32) < 0;
+            let id = shortcut(
+                message.message,
+                message.wParam,
+                held(VK_CONTROL) && !held(VK_MENU),
+            );
+            // 「拡張子」の欄では、打った文字を戻す Windows 標準の働きのまま
+            let ours = GetAncestor(message.hwnd, GA_ROOT) == main
+                && GetParent(message.hwnd) != GetDlgItem(main, ID_VIEW as i32);
+            if let Some(id) = id.filter(|_| ours) {
+                PostMessageW(main, WM_COMMAND, id as WPARAM, 0);
+                return 1;
+            }
+        }
+        CallNextHookEx(null_mut(), code, wparam, lparam)
+    }
+}
+
+fn shortcut(message: u32, key: WPARAM, ctrl: bool) -> Option<u16> {
+    match key as u8 {
+        b'Z' if message == WM_KEYDOWN && ctrl => Some(ID_UNDO),
+        b'Y' if message == WM_KEYDOWN && ctrl => Some(ID_REDO),
+        _ => None,
+    }
+}
+
 unsafe extern "system" fn dialog_proc(
     hwnd: HWND,
     msg: u32,
@@ -398,6 +481,7 @@ unsafe extern "system" fn dialog_proc(
         match msg {
             WM_INITDIALOG => {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, lparam);
+                MAIN.store(hwnd as isize, Ordering::Relaxed);
                 let app = &mut *(lparam as *mut App);
                 let cue = to_wide("設定ファイル全体（.png などで絞り込み）");
                 SendMessageW(
@@ -532,6 +616,8 @@ fn command(hwnd: HWND, app: &mut App, id: u16, notify: u32) {
                 spec = answer;
             }
         }
+        ID_UNDO => travel(hwnd, app, true),
+        ID_REDO => travel(hwnd, app, false),
         ID_SETTINGS => edit_settings(hwnd, app),
         ID_ALIASES => edit_aliases(hwnd, app, 0),
         ID_WARNINGS => show_warnings(hwnd, app),
@@ -560,9 +646,7 @@ fn command_on(hwnd: HWND, app: &mut App, id: u16, index: usize) {
         ID_DOWN => {
             change(hwnd, app, |doc| Some(doc.shift(index, true)));
         }
-        ID_DUPLICATE => {
-            change(hwnd, app, |doc| Some(doc.duplicate(index)));
-        }
+        ID_DUPLICATE => duplicate(hwnd, app, index),
         ID_MOVE => move_elsewhere(hwnd, app, index),
         ID_DELETE => delete(hwnd, app, index),
         _ => {}
@@ -609,10 +693,44 @@ fn change(hwnd: HWND, app: &mut App, edit: impl FnOnce(&mut Document) -> Option<
     // 畳んであるものは畳んだままにする
     let folded = folded(hwnd, app);
     // 文字のまま編集すると行の分け方が変わりうるので、読み直して揃える
-    app.doc = Document::parse(&text);
+    app.replace(Document::parse(&text), selection(hwnd, app));
     show_all(hwnd, app, selected);
     fold(hwnd, app, &folded);
     true
+}
+
+/// 元に戻す・やり直す
+fn travel(hwnd: HWND, app: &mut App, back: bool) {
+    /// 一覧に見えているもの
+    fn visible(doc: &Document) -> Vec<String> {
+        doc.blocks
+            .iter()
+            .filter(|block| matches!(block.kind, Kind::Section | Kind::Item(_)))
+            .map(Block::text)
+            .collect()
+    }
+    let before = visible(&app.doc);
+    let folded = folded(hwnd, app);
+    let Some(selected) = app.travel(back, selection(hwnd, app)) else {
+        return;
+    };
+    show_all(hwnd, app, selected);
+    fold(hwnd, app, &folded);
+    // 一覧に出ないものが変わったときは、効いていないように見える
+    if visible(&app.doc) == before {
+        let done = if back {
+            "元に戻しました"
+        } else {
+            "やり直しました"
+        };
+        unsafe {
+            set_text(
+                hwnd,
+                ID_STATUS,
+                &format!("{}（全体設定か別名の変更）", done),
+            )
+        };
+    }
 }
 
 fn add_block(hwnd: HWND, app: &mut App, selected: Option<usize>, body: &str) {
@@ -845,23 +963,46 @@ fn ask_section(hwnd: HWND, app: &App, title: &str, initial: &str) -> Option<Stri
 }
 
 fn delete(hwnd: HWND, app: &mut App, index: usize) {
-    // 別名は一緒に消えない（`Document::remove`）ので数えない
-    let inside = app
-        .doc
-        .subtree(index)
-        .skip(1)
-        .filter(|i| app.doc.blocks[*i].level().is_some())
-        .count();
+    let inside = app.doc.inside(index);
     if inside > 0 {
-        let text = format!(
-            "中にある {} 件も一緒に削除します。よろしいですか？\n\n{}",
-            inside,
-            existing::head(
-                app.doc.blocks[index].text().lines().next().unwrap_or(""),
-                60
-            )
+        let is_section = app.doc.blocks[index].kind == Kind::Section;
+        // 見出しを消すと中身の行き場が無くなるので、移す先を選んでもらう
+        let places: Vec<usize> = (0..app.doc.blocks.len())
+            .filter(|i| is_section && *i != index && app.doc.blocks[*i].kind == Kind::Section)
+            .collect();
+        let names = names(&app.doc);
+        let mut rows = vec!["中の項目も一緒に削除する".to_string()];
+        rows.extend(
+            places
+                .iter()
+                .map(|i| format!("中の項目は残して、こちらへ移す → {}", names[*i])),
         );
-        if message(hwnd, &text, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES {
+        if !is_section {
+            rows.push("中の項目は残して、1 つ外側に出す".to_string());
+        }
+        let picked = list(
+            hwnd,
+            "削除",
+            &format!(
+                "{}\n中に {} 件あります。どうするかを選んでください。\n残す項目の拡張子は、入る先に合わせて変わります（項目に自分の指定があるときを除く）。",
+                existing::head(&names[index], 60),
+                inside
+            ),
+            &rows,
+            Some(0),
+            &["削除"],
+        );
+        let Some((_, Some(row))) = picked else {
+            return;
+        };
+        if row > 0 {
+            change(hwnd, app, |doc| match places.get(row - 1) {
+                Some(place) => Some(doc.merge_into(index, *place)),
+                None => {
+                    doc.unwrap_submenu(index);
+                    Some(index)
+                }
+            });
             return;
         }
     }
@@ -879,6 +1020,33 @@ fn delete(hwnd: HWND, app: &mut App, index: usize) {
             parent
         }
     });
+}
+
+fn duplicate(hwnd: HWND, app: &mut App, index: usize) {
+    let inside = app.doc.inside(index);
+    let mut with_contents = false;
+    if inside > 0 {
+        let picked = list(
+            hwnd,
+            "複製",
+            &format!(
+                "{}\n中に {} 件あります。どこまで複製するかを選んでください。",
+                existing::head(&names(&app.doc)[index], 60),
+                inside
+            ),
+            &[
+                "これだけを複製する（中は空）".to_string(),
+                "中の項目も一緒に複製する".to_string(),
+            ],
+            Some(0),
+            &["複製"],
+        );
+        let Some((_, Some(row))) = picked else {
+            return;
+        };
+        with_contents = row == 1;
+    }
+    change(hwnd, app, |doc| Some(doc.duplicate(index, with_contents)));
 }
 
 fn move_elsewhere(hwnd: HWND, app: &mut App, index: usize) {
@@ -1654,6 +1822,8 @@ fn show_selection(hwnd: HWND, app: &App) {
             enable(hwnd, id, usable && whole && movable);
         }
         enable(hwnd, ID_OPEN, app.store.exists());
+        enable(hwnd, ID_UNDO, !app.undo.is_empty());
+        enable(hwnd, ID_REDO, !app.redo.is_empty());
 
         // 押したボタンが灰色になると、キーボードの行き先が無くなる
         let focus = GetFocus();
@@ -1792,6 +1962,42 @@ mod tests {
             assert!(app.dirty(), "{:?}", 本文);
         }
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn 元に戻してやり直せる() {
+        let path = std::env::temp_dir().join(format!("extrun-make-undo-{}", std::process::id()));
+        std::fs::write(&path, 見本).unwrap();
+        let (store, text) = Store::open(path.clone()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let mut app = App::load(store, text);
+        assert_eq!(app.travel(true, None), None);
+
+        let mut 後 = app.doc.clone();
+        後.remove(2);
+        app.replace(後.clone(), Some(2));
+        // 何も変わらない操作は数えない
+        app.replace(後.clone(), Some(5));
+
+        assert_eq!(app.travel(true, Some(3)), Some(Some(2)));
+        assert_eq!(app.doc.render(), 見本);
+        assert!(!app.dirty());
+        assert_eq!(app.travel(true, None), None);
+        assert_eq!(app.travel(false, None), Some(Some(3)));
+        assert_eq!(app.doc, 後);
+
+        // 戻してから別の変更をすると、やり直す先は無くなる
+        app.travel(true, None);
+        app.replace(Document::parse("[.a]\r\n"), None);
+        assert_eq!(app.travel(false, None), None);
+    }
+
+    #[test]
+    fn 元に戻すキー() {
+        assert_eq!(shortcut(WM_KEYDOWN, b'Z' as usize, true), Some(ID_UNDO));
+        assert_eq!(shortcut(WM_KEYDOWN, b'Y' as usize, true), Some(ID_REDO));
+        assert_eq!(shortcut(WM_KEYDOWN, b'Z' as usize, false), None);
+        assert_eq!(shortcut(WM_KEYUP, b'Z' as usize, true), None);
     }
 
     #[test]
