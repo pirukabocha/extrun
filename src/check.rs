@@ -9,6 +9,7 @@
 
 use crate::config::{Config, Diag, MenuItem, Severity};
 use crate::console;
+use std::ops::Range;
 use std::path::Path;
 
 /// 設定ファイルを検証して結果を出力し、終了コードを返す
@@ -45,7 +46,7 @@ fn report(config_path: &Path) -> Report {
     };
 
     let mut diags = parsed.diags;
-    collect_item_diags(&parsed.config.apps, &mut diags);
+    collect_item_diags(&parsed.config.apps, &(0..u32::MAX), &mut diags);
     diags.sort_by_key(|diag| diag.line);
 
     if diags.is_empty() {
@@ -74,18 +75,27 @@ fn report(config_path: &Path) -> Report {
     }
 }
 
-/// 項目ごとの問題を集める（セパレーターとサブメニューの親は除く）
-fn collect_item_diags(items: &[MenuItem], diags: &mut Vec<Diag>) {
+/// 項目ごとの問題を集める（`lines` の範囲に書かれた項目だけ）
+///
+/// **`extrun-make` のライブプレビューもここを呼ぶ。** 範囲を取るのは、あちらが
+/// 見たいのは作った行だけで、入力のたびに設定ファイル全体の実行ファイルや
+/// アイコンを調べ直さないため。
+pub fn collect_item_diags(items: &[MenuItem], lines: &Range<u32>, diags: &mut Vec<Diag>) {
     // 重複だけは兄弟をまとめて見る必要があるので、潜る前にこの階層を調べる
-    warn_duplicate_accesskeys(items, diags);
+    warn_duplicate_accesskeys(items, lines, diags);
 
     for item in items {
+        if !lines.contains(&item.line) {
+            collect_item_diags(&item.submenu, lines, diags);
+            continue;
+        }
+
         // アイコンはサブメニューの親にも付くので、実行の可否より先に見る
         warn_missing_icon(item, diags);
 
         if item.has_submenu() {
             warn_unreachable_fields(item, "サブメニューの親", diags);
-            collect_item_diags(&item.submenu, diags);
+            collect_item_diags(&item.submenu, lines, diags);
             continue;
         }
 
@@ -99,6 +109,15 @@ fn collect_item_diags(items: &[MenuItem], diags: &mut Vec<Diag>) {
                 item.line,
                 format!("実行するパスがありません: {}", item.name),
             ));
+            continue;
+        }
+
+        if item.working_dir.trim_start().starts_with('"') {
+            warn_quoted(item.line, ":dir ", &item.working_dir, diags);
+        }
+
+        if item.path.starts_with('"') {
+            warn_quoted(item.line, "実行ファイル", &item.path, diags);
             continue;
         }
 
@@ -126,6 +145,21 @@ fn collect_item_diags(items: &[MenuItem], diags: &mut Vec<Diag>) {
     }
 }
 
+/// パスが引用符で囲まれていることを知らせる
+///
+/// エクスプローラーの「パスのコピー」は引用符付きなので、そのまま貼ると起きる。
+/// 引用符は名前の一部とみなされて見つからないが、絶対パスとも判定されないので
+/// 存在の確認からも漏れる。
+fn warn_quoted(line: u32, field: &str, path: &str, diags: &mut Vec<Diag>) {
+    diags.push(Diag::warning(
+        line,
+        format!(
+            "{}のパスが引用符で囲まれています（空白があっても \" は要りません）: {}",
+            field, path
+        ),
+    ));
+}
+
 /// `:icon` から実際にアイコンを取り出せるか調べる
 ///
 /// ファイルの有無だけでなく**取り出しまで試す**。番号が範囲の外だと、パスは
@@ -137,6 +171,11 @@ fn warn_missing_icon(item: &MenuItem, diags: &mut Vec<Diag>) {
     let Some(spec) = &item.icon else {
         return;
     };
+
+    if spec.path.starts_with('"') {
+        warn_quoted(item.line, ":icon ", &spec.path, diags);
+        return;
+    }
 
     let path = Path::new(&spec.path);
     if !path.is_absolute() && !crate::text::has_unexpanded_env(&spec.path) {
@@ -244,8 +283,10 @@ fn warn_delay_on_all_mode(item: &MenuItem, diags: &mut Vec<Diag>) {
 /// 候補が順に選択されるだけになるので、押しても動かないように見える。
 ///
 /// 拡張子が違う項目どうしでも警告する。セクションが違ってもルートの項目は同じ階層に
-/// 並ぶし、複数選択したときのメニューはそれぞれの和集合になるので、実際に同居しうる。
-fn warn_duplicate_accesskeys(items: &[MenuItem], diags: &mut Vec<Diag>) {
+/// 並ぶ（`[.png]` と `[file]` は PNG を 1 つ選ぶだけで同居する）。`[.png]` と `[.jpg]`
+/// のように今は同居しない組も分けない — 拡張子を足した途端に重なるので、ルートの
+/// キーはファイル全体で一意にしておく方が安全。
+fn warn_duplicate_accesskeys(items: &[MenuItem], lines: &Range<u32>, diags: &mut Vec<Diag>) {
     // 項目数はたかが知れているので線形探索で足りる
     let mut seen: Vec<(char, u32, &str)> = Vec::new();
 
@@ -255,6 +296,7 @@ fn warn_duplicate_accesskeys(items: &[MenuItem], diags: &mut Vec<Diag>) {
         };
 
         match seen.iter().find(|(c, _, _)| *c == key) {
+            Some(_) if !lines.contains(&item.line) => {}
             Some((_, first_line, first_name)) => diags.push(Diag::warning(
                 item.line,
                 format!(
@@ -299,7 +341,7 @@ mod tests {
     fn diags_of(text: &str) -> Vec<Diag> {
         let parsed = parse(text);
         let mut diags = parsed.diags;
-        collect_item_diags(&parsed.config.apps, &mut diags);
+        collect_item_diags(&parsed.config.apps, &(0..u32::MAX), &mut diags);
         diags
     }
 
@@ -311,6 +353,20 @@ mod tests {
                 .iter()
                 .any(|d| d.message.contains("実行するパスがありません"))
         );
+    }
+
+    /// エクスプローラーの「パスのコピー」をそのまま貼った形
+    #[test]
+    fn 引用符で囲んだパスを警告する() {
+        let diags = diags_of(
+            "[.txt]\nX | \"C:\\Windows\\notepad.exe\"\n :dir \"C:\\Windows\"\n :icon \"C:\\Windows\\explorer.exe\",0",
+        );
+        let 数 = diags
+            .iter()
+            .filter(|d| d.message.contains("引用符で囲まれています"))
+            .count();
+        assert_eq!(数, 3, "{:?}", diags);
+        assert_eq!(diags.len(), 3, "{:?}", diags);
     }
 
     /// パスの先頭に書いた変数の綴りを間違えると、展開されないまま残る。
@@ -507,7 +563,7 @@ mod tests {
     }
 
     /// セクションが違ってもルートの項目は同じメニューに並ぶ
-    /// （複数選択したときのメニューはそれぞれの和集合になる）
+    /// （`[.txt]` と `[file]` なら、テキストを 1 つ選ぶだけで同居する）
     #[test]
     fn セクションが違ってもルートなら重複を警告する() {
         let warnings =
