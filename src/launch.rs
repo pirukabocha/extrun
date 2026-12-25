@@ -10,7 +10,7 @@ use crate::Target;
 use crate::invoke::Invocation;
 use crate::menu::{show_error_dialog, to_wide_string};
 use crate::progress;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::ptr::null_mut;
 use std::sync::Once;
@@ -276,6 +276,7 @@ fn spawn_elevated(
     working_dir: &str,
     keep: bool,
 ) -> Result<Launch, String> {
+    let exe_path = &resolve_for_admin(exe_path)?;
     // バッチは `cmd.exe` を明示して起動する（理由は `batch_parameters`）
     let (program, parameters) = if is_batch_file(exe_path) {
         (system_cmd(), batch_parameters(exe_path, args)?)
@@ -332,10 +333,59 @@ fn spawn_elevated(
 }
 
 /// バッチファイルか
+///
+/// 末尾の `.` と空白は Windows がファイル名から取り除くので、落としてから見る。
 fn is_batch_file(exe_path: &Path) -> bool {
-    exe_path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd"))
+    let name = exe_path.to_string_lossy().to_lowercase();
+    let name = name.trim_end_matches(['.', ' ']);
+    name.ends_with(".bat") || name.ends_with(".cmd")
+}
+
+/// 名前だけの実行ファイルを、管理者として起動する前にフルパスへ直す
+///
+/// `ShellExecuteExW` も `cmd.exe` も**作業フォルダを先に探す**。`:dir $d` のような
+/// 項目では、選んだファイルの隣にある同じ名前のものが管理者権限で走りうる。
+/// `Command` と同じく作業フォルダは見ずに、exe の隣と PATH だけから探す。
+/// 拡張子を補った結果がバッチかどうかも、ここで決まる。
+fn resolve_for_admin(exe_path: &Path) -> Result<PathBuf, String> {
+    if !searched_on_path(exe_path) {
+        return Ok(exe_path.to_path_buf());
+    }
+
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let extensions: &[&str] = if exe_path.extension().is_some() {
+        &[""]
+    } else {
+        &[".com", ".exe", ".bat", ".cmd"]
+    };
+
+    for dir in beside.into_iter().chain(std::env::split_paths(&path)) {
+        // PATH に書かれた相対パスはカレントフォルダ次第なので使わない
+        if !dir.is_absolute() {
+            continue;
+        }
+        for extension in extensions {
+            let mut name = exe_path.as_os_str().to_os_string();
+            name.push(extension);
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    if is_batch_file(exe_path) {
+        return Err("バッチファイルが PATH に見つかりません".to_string());
+    }
+    // `chrome` のように、PATH ではなくレジストリ（App Paths）で見つかるものがある。
+    // 拡張子を決めておけば、作業フォルダのバッチを拾うことはない
+    if exe_path.extension().is_none() {
+        return Ok(exe_path.with_extension("exe"));
+    }
+    Ok(exe_path.to_path_buf())
 }
 
 /// Windows に入っている `cmd.exe` のフルパス
@@ -521,7 +571,6 @@ pub fn needs_interpreter(exe_path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     /// 区切りを含まない名前は `CreateProcess` が PATH から探す。起動する前に
     /// 存在を確かめると、カレントフォルダ基準で解決して撥ねてしまう
@@ -597,9 +646,29 @@ mod tests {
         assert_eq!(stdout.lines().collect::<Vec<_>>(), 期待);
     }
 
+    /// 作業フォルダにある同じ名前のものを、管理者として起動しない
+    #[test]
+    fn 名前だけの実行ファイルはフルパスに直してから昇格する() {
+        let cmd = resolve_for_admin(Path::new("cmd")).expect("PATH にある");
+        assert!(cmd.is_absolute(), "{}", cmd.display());
+        assert!(cmd.to_string_lossy().to_lowercase().ends_with("cmd.exe"));
+
+        assert!(resolve_for_admin(Path::new("extrun-無い.bat")).is_err());
+        assert_eq!(
+            resolve_for_admin(Path::new("extrun-無い")),
+            Ok(PathBuf::from("extrun-無い.exe"))
+        );
+        // 場所まで書いてあるものはそのまま
+        assert_eq!(
+            resolve_for_admin(Path::new("C:\\t\\a.bat")),
+            Ok(PathBuf::from("C:\\t\\a.bat"))
+        );
+    }
+
     #[test]
     fn バッチのパスに展開される文字があれば断る() {
         assert!(is_batch_file(Path::new("C:\\a.BAT")));
+        assert!(is_batch_file(Path::new("C:\\a.cmd. ")));
         assert!(!is_batch_file(Path::new("C:\\a.exe")));
         assert!(batch_parameters(Path::new("C:\\%x%.bat"), &[]).is_err());
     }
