@@ -8,15 +8,15 @@
 **組み立ては ExtRun 本体と同じ道を通る。**
 
     フォーム
-      → 「作成した設定」の欄           ← ここが中間表現を兼ねる
+      → 「設定ファイルに書かれる内容」   ← ここが中間表現を兼ねる
       → config::parse                  → 書式のエラーをその場で出す
       → 作った行にある項目を取り出す
       → filter::filter_menu_items      → この対象で表示されるか
       → preview::write_invocations     → プレビューの欄
                                           （中で invoke::resolve_invocations）
 
-「作成した設定」を中間表現にしてあるので、ツールの中に「フォームの状態」と「設定の文字列」
-という 2 つの真実が並ばない。**貼る文字列がそのまま検証にもプレビューにも
+「設定ファイルに書かれる内容」を中間表現にしてあるので、ツールの中に「フォームの状態」と「設定の文字列」
+という 2 つの真実が並ばない。**書き込む文字列がそのまま検証にもプレビューにも
 使われる。**
 
 **評価するのはツールが作った行だけ。** 今ある設定ファイルは別名を解決する
@@ -47,6 +47,10 @@ pub const DEFAULT_TARGET: &str = r"C:\folder\file.txt";
 const NOT_READY: &str = "まだ項目がありません。\r\n\r\n\
     ① の「メニューに表示する名前」と「起動するアプリ」を入れると、\r\n\
     その設定で起動されるものがここに出ます。\r\n";
+
+/// 中に項目を持つ親を編集しているときの案内
+const PARENT: &str = "サブメニューの親です。\r\n\r\n\
+    選ぶと中の項目が開くだけで、これ自体は何も起動しません。\r\n";
 
 /// 何個選んだことにするか
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,21 +108,13 @@ fn sibling(base: &Path, index: usize) -> PathBuf {
 
 /// 「この設定で起動されるもの」に出す本文を組み立てる
 ///
-/// `config_text` は「作成した設定」そのもの。`--check` と同じ検証を通るので、
+/// `config_text` は「設定ファイルに書かれる内容」そのもの。`--check` と同じ検証を通るので、
 /// 書式が壊れているあいだは**その理由がここに出る**。
 ///
-/// `prefix` は今ある設定ファイルの本文。**前に繋げてから解析する**のは、
-/// `[@画像]` や `@sys\tar.exe` のような別名が定義を必要とするため。
-/// 繋げないと「未定義の別名」で止まり、別名を使った設定のプレビューが
-/// 何も出せなくなる。行番号がずれるので、**診断はこのツールが作った行に
-/// 限って出す**。
-pub fn describe(
-    prefix: &str,
-    after_line: Option<u32>,
-    config_text: &str,
-    path: &str,
-    count: Count,
-) -> String {
+/// `before` と `after` は、設定ファイルのうちこの項目より前と後ろの本文。
+/// **実際に書く場所に挟んでから解析する** — 別名の定義も、見出しから継承する
+/// 拡張子も、周りが無いと決まらない。
+pub fn describe(before: &str, config_text: &str, after: &str, path: &str, count: Count) -> String {
     // **項目として成立していないあいだは、何も評価しない。**
     //
     // 起動時のように名前も実行ファイルも空だと、`to_config` が書き出すのは
@@ -132,18 +128,11 @@ pub fn describe(
         return NOT_READY.to_string();
     }
 
-    let (joined, offset) = splice(prefix, after_line, config_text);
-    let parsed = config::parse(&joined);
-
-    if parsed.has_error() {
-        let mut out = String::from("設定の書き方に問題があります。\r\n\r\n");
-        for diag in parsed.errors() {
-            // 前に繋げたぶんを引いて、作成した設定の中での行番号にする
-            let line = diag.line.saturating_sub(offset).max(1);
-            out.push_str(&format!("{} 行目  {}\r\n", line, diag.message));
-        }
-        return out;
+    if let Some(errors) = errors(before, config_text, after) {
+        return format!("設定の書き方に問題があります。\r\n\r\n{}", errors);
     }
+    let offset = before.lines().count() as u32;
+    let parsed = config::parse(&format!("{before}{config_text}{after}"));
 
     let targets = targets(path, count);
     if targets.is_empty() {
@@ -159,7 +148,7 @@ pub fn describe(
         .clone()
         .and_then(|range| item_at(&parsed.config.apps, range))
     else {
-        return NOT_READY.to_string();
+        return PARENT.to_string();
     };
     let item = &item;
 
@@ -213,38 +202,25 @@ pub fn describe(
     out
 }
 
-/// 今ある設定ファイルの、**実際に貼る場所**へ差し込む
+/// 書き方の誤り（無ければ `None`）
 ///
-/// 末尾に繋げるだけでは足りない。`>` の付いた行を末尾に足すと、選んだ親では
-/// なく**ファイル最後のルート項目**にぶら下がるので、プレビューが嘘になる。
-/// 拡張子の差分（`+` / `-`）も、どのセクションの下にいるかで結果が変わる。
-///
-/// 戻り値の 2 つ目は、差し込んだ位置より前にある行数。**エラーの行番号から
-/// これを引く**と、「作成した設定」の中での行番号になる。
-fn splice(prefix: &str, after_line: Option<u32>, config_text: &str) -> (String, u32) {
-    if prefix.trim().is_empty() {
-        return (config_text.to_string(), 0);
-    }
-
-    let lines: Vec<&str> = prefix.lines().collect();
-    let at = match after_line {
-        // 1 始まりの行番号。その行の**下**に入れる
-        Some(line) => (line as usize).min(lines.len()),
-        None => lines.len(),
-    };
+/// 行番号は、前にあるぶんを引いて「設定ファイルに書かれる内容」の中のものにする。
+/// **後ろの項目に出た誤り**は、この項目の変更が響いたものなので、そう断る。
+pub fn errors(before: &str, config_text: &str, after: &str) -> Option<String> {
+    let offset = before.lines().count() as u32;
+    let count = config_text.lines().count() as u32;
+    let parsed = config::parse(&format!("{before}{config_text}{after}"));
 
     let mut out = String::new();
-    for line in &lines[..at] {
-        out.push_str(line);
-        out.push_str("\r\n");
+    for diag in parsed.errors() {
+        let line = diag.line.saturating_sub(offset);
+        if (1..=count).contains(&line) {
+            out.push_str(&format!("{} 行目  {}\r\n", line, diag.message));
+        } else {
+            out.push_str(&format!("ほかの項目  {}\r\n", diag.message));
+        }
     }
-    out.push_str(config_text);
-    for line in &lines[at..] {
-        out.push_str(line);
-        out.push_str("\r\n");
-    }
-
-    (out, at as u32)
+    (!out.is_empty()).then_some(out)
 }
 
 /// ツールが作った数行に、名前の付いた項目の行があるか
@@ -314,12 +290,12 @@ mod tests {
 
     /// 設定ファイルを読んでいないときの呼び方
     fn describe(config_text: &str, path: &str, count: Count) -> String {
-        super::describe("", None, config_text, path, count)
+        super::describe("", config_text, "", path, count)
     }
 
     /// 設定ファイルを前に繋げるときの呼び方
     fn describe_with(prefix: &str, config_text: &str) -> String {
-        super::describe(prefix, None, config_text, r"C:\photo\a.png", Count::One)
+        super::describe(prefix, config_text, "", r"C:\photo\a.png", Count::One)
     }
 
     #[test]
@@ -395,13 +371,7 @@ mod tests {
     fn 未入力なら今ある設定ファイルの項目を評価しない() {
         let 元 = "[.txt]\r\n古い項目 | C:\\Windows\\notepad.exe | $p\r\n";
         let 空 = Form::default();
-        let 本文 = super::describe(
-            元,
-            空.paste_line(),
-            &空.to_config(),
-            r"C:\a.txt",
-            Count::One,
-        );
+        let 本文 = super::describe(元, &空.to_config(), "", r"C:\a.txt", Count::One);
         assert!(!本文.contains("notepad"), "{}", 本文);
         assert!(本文.contains("まだ項目がありません"), "{}", 本文);
     }
@@ -444,11 +414,11 @@ mod tests {
     #[test]
     fn エラーの行番号は作成した設定の中で数える() {
         let 設定 = "[.png]\r\n\r\nX | C:\\a.exe | $t{zzz}\r\n";
-        let 単体 = super::describe("", None, 設定, r"C:\a.png", Count::One);
+        let 単体 = super::describe("", 設定, "", r"C:\a.png", Count::One);
         let 連結 = super::describe(
             "@a = b\r\n@c = d\r\n@e = f\r\n",
-            None,
             設定,
+            "",
             r"C:\a.png",
             Count::One,
         );
@@ -461,44 +431,30 @@ mod tests {
         assert_eq!(行(&単体), 行(&連結), "行番号がずれている");
     }
 
-    /// 末尾に繋げると、`>` の行がファイル最後のルート項目にぶら下がる
+    /// 後ろに続く項目を評価しない・巻き込まない
     #[test]
-    fn 今あるサブメニューの中に差し込む() {
-        let 元 = "[file]\r\n\
-            圧縮\r\n\
-            > ZIP | C:\\zip.exe | $p\r\n\
-            別のもの\r\n\
-            > X | C:\\x.exe | $p\r\n";
-        // 3 行目（`> ZIP` の行）の下に差し込む
+    fn 実際に書く場所に挟む() {
         let 本文 = super::describe(
-            元,
-            Some(3),
+            "[file]\r\n圧縮\r\n> ZIP | C:\\zip.exe | $p\r\n",
             "> 新しい項目 | C:\\new.exe | $p\r\n",
+            "別のもの\r\n> X | C:\\x.exe | $p\r\n",
             r"C:\a.txt",
             Count::One,
         );
         assert!(本文.contains(r"C:\new.exe"), "{}", 本文);
+        assert!(!本文.contains(r"C:\x.exe"), "{}", 本文);
     }
 
-    /// 差し込んだ位置より前の行数を引かないと、行番号が読めない
     #[test]
-    fn 途中に差し込んでも行番号は作成した設定の中で数える() {
-        let 設定 = "[.png]\r\n\r\nX | C:\\a.exe | $t{zzz}\r\n";
-        let 単体 = super::describe("", None, 設定, r"C:\a.png", Count::One);
-        let 途中 = super::describe(
-            "[file]\r\nA | C:\\a.exe\r\nB | C:\\b.exe\r\n",
-            Some(2),
-            設定,
-            r"C:\a.png",
+    fn 親を編集しているときはそう言う() {
+        let 本文 = super::describe(
+            "[file]\r\n",
+            "圧縮\r\n",
+            "> X | C:\\x.exe\r\n",
+            r"C:\a.txt",
             Count::One,
         );
-        let 行 = |text: &str| {
-            text.lines()
-                .find(|line| line.contains("行目"))
-                .unwrap_or_default()
-                .to_string()
-        };
-        assert_eq!(行(&単体), 行(&途中), "行番号がずれている");
+        assert!(本文.contains("サブメニューの親"), "{}", 本文);
     }
 
     /// 引き切って空にすると「すべての対象」になる、という仕様の落とし穴を
@@ -508,8 +464,8 @@ mod tests {
         let 元 = "[.txt]\r\nA | C:\\a.exe\r\n";
         let 本文 = super::describe(
             元,
-            Some(2),
             "X [-.txt] | C:\\x.exe | $p\r\n",
+            "",
             r"C:\a.txt",
             Count::One,
         );

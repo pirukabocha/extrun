@@ -791,9 +791,15 @@ unsafe extern "system" fn dialog_proc(
 /// 選んだ値を持ち帰って閉じる
 unsafe fn finish(dialog: HWND, picker: &mut Picker) {
     unsafe {
-        if !picker.slots.is_empty() {
-            picker.picked = Some(format!("{},{}", picker.path.trim(), picker.selected));
+        // 黙って閉じると、選んだつもりで何も変わっていないことになる
+        if picker.slots.is_empty() {
+            crate::win::warn(
+                dialog,
+                "このファイルにはアイコンが入っていません。\n別のファイルを選ぶか、「キャンセル」で閉じてください。",
+            );
+            return;
         }
+        picker.picked = Some(format!("{},{}", picker.path.trim(), picker.selected));
         EndDialog(dialog, 1);
     }
 }

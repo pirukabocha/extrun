@@ -68,7 +68,7 @@ pub(crate) fn split_unescaped(text: &str, sep: u8) -> Vec<&str> {
 }
 
 /// `^` によるエスケープを解決する（名前・パス用）
-pub(crate) fn unescape(text: &str) -> String {
+pub fn unescape(text: &str) -> String {
     if !text.contains('^') {
         return text.to_string();
     }
@@ -253,7 +253,7 @@ pub(crate) fn is_accesskey_char(b: Option<&u8>) -> bool {
 /// 戻り値の 2 つ目は、アクセスキーの文字が表示名の何バイト目から始まるか。
 /// 有効な `&` が複数あれば最初のものだけを使い、残りはただの `&` として残す
 /// （`config::warn_accesskey` が別に警告する）。
-pub(crate) fn unescape_name(text: &str) -> (String, Option<usize>) {
+pub fn unescape_name(text: &str) -> (String, Option<usize>) {
     if !text.contains('^') && !text.contains('&') {
         return (text.to_string(), None);
     }

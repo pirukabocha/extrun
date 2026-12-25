@@ -107,7 +107,7 @@ $null = New-Item -ItemType Directory -Path $Payload -Force
 
 Copy-Item -LiteralPath $exe -Destination (Join-Path $Payload 'extrun.exe')
 # 設定づくり。extrun.exe と同じフォルダに置く前提で、隣の
-# extrun-config.txt を読む（読むだけで書き戻さない）
+# extrun-config.txt を読み書きする
 Copy-Item -LiteralPath $maker -Destination (Join-Path $Payload 'extrun-make.exe')
 
 Copy-AsWindowsText (Join-Path $Root 'packaging\readme.txt') `

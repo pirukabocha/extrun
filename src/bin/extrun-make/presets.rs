@@ -9,7 +9,7 @@
 使っている拡張子に合わせてある。**ここを増やすときは、そちらでも動く形か**を
 確かめること（ひな型で選んだ拡張子は、そのまま `[...]` に書き出される）。
 
-設定ファイルから読んだ別名（`@画像` など）は `main.rs` の `extension_kinds` が
+設定ファイルから読んだ別名（`@画像` など）は `item.rs` の `extension_kinds` が
 この上の層に足す。ひな型と同じ名前の別名が並ぶことがあるが、**どちらが正しいかは
 決めない**。値まで見せて選ばせる。
 */
@@ -159,20 +159,20 @@ pub const INSERTS: &[(&str, &str, &str)] = &[
 
 /// 引数の中に出てくるプレースホルダーを、書かれた順に拾う
 ///
-/// エスケープ（`^$`）は数えない。**判定を自前で書かない**ために、
-/// `$` の直前が `^` かどうかだけを見る（`text::escape_len` と同じ考え方）。
+/// エスケープ（`^$`）は数えない。
 pub fn used_placeholders(args: &str) -> Vec<String> {
     let bytes = args.as_bytes();
     let mut found: Vec<String> = Vec::new();
     let mut index = 0;
 
     while index < bytes.len() {
-        if bytes[index] != b'$' {
-            index += 1;
+        // `^$` は素の `$`。**2 文字まとめて飛ばす**ので、`^^$p`（素の `^` と
+        // `$p`）を読み違えない
+        if bytes[index] == b'^' {
+            index += 2;
             continue;
         }
-        // `^$` は素の `$`
-        if index > 0 && bytes[index - 1] == b'^' {
+        if bytes[index] != b'$' {
             index += 1;
             continue;
         }
@@ -238,6 +238,9 @@ mod tests {
     #[test]
     fn エスケープしたものは数えない() {
         assert!(used_placeholders("^$path").is_empty());
+        // `^^` は素の `^` なので、その後ろの `$p` は効く
+        assert_eq!(used_placeholders("^^$p"), ["$p — フルパス"]);
+        assert!(used_placeholders("あ^").is_empty());
     }
 
     #[test]

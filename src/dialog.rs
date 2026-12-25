@@ -172,18 +172,43 @@ pub fn push_item(
     atom: u16,
     text: &str,
 ) {
+    // 0xFFFF は、続くのがクラス名ではなく atom であることの目印
+    push_item_of(words, style, [x, y, cx, cy], id, &[0xFFFF, atom], text);
+}
+
+/// 組み込みでないクラス（`SysTreeView32` など）の項目を書き込む
+///
+/// クラスは先に登録されていなければならない（`InitCommonControlsEx`）。
+/// 無いと画面そのものが `-1` で開かない。
+pub fn push_class_item(
+    words: &mut Vec<u16>,
+    style: u32,
+    rect: [i16; 4],
+    id: u16,
+    class: &str,
+    text: &str,
+) {
+    push_item_of(words, style, rect, id, &to_wide(class), text);
+}
+
+fn push_item_of(
+    words: &mut Vec<u16>,
+    style: u32,
+    rect: [i16; 4],
+    id: u16,
+    class: &[u16],
+    text: &str,
+) {
     align_dword(words);
 
     push_u32(words, style);
     push_u32(words, 0); // 拡張スタイル
-    push_i16(words, x);
-    push_i16(words, y);
-    push_i16(words, cx);
-    push_i16(words, cy);
+    for value in rect {
+        push_i16(words, value);
+    }
     words.push(id);
 
-    words.push(0xFFFF); // 続くのがクラス名ではなく atom であることの目印
-    words.push(atom);
+    words.extend_from_slice(class);
     push_str(words, text);
 
     words.push(0); // 生成データなし

@@ -22,7 +22,7 @@ const MAX_ALIAS_DEPTH: usize = 32;
 ///
 /// 拡張子は `.` で始まる必要がある（`file` / `folder` だけが例外）ので、
 /// この名前は元々エラーになる書き方だった。予約しても既存の設定を壊さない。
-const SETTINGS_SECTION: &str = "extrun";
+pub const SETTINGS_SECTION: &str = "extrun";
 
 /// 診断メッセージの種別
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -819,6 +819,69 @@ fn split_statements(text: &str, diags: &mut Vec<Diag>) -> Vec<Stmt> {
     stmts
 }
 
+/// 1 項目に書かれた欄（別名もエスケープも解決する**前**の姿）
+///
+/// **`extrun-make` が設定を読み戻すためのもの。** `MenuItem` は別名も環境変数も
+/// 展開済みなので、そこから書き戻すと `@win\notepad.exe` が
+/// `C:\Windows\notepad.exe` に化ける。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RawItem {
+    pub depth: usize,
+    pub all_mode: bool,
+    pub name: String,
+    /// `[...]` の中身（空白の詰まり方は揃えてある。書いていなければ `None`）
+    pub extensions: Option<String>,
+    pub path: Option<String>,
+    /// `None` は欄ごと省いた形（`$p` が渡る）、空文字列は引数なし
+    pub args: Option<String>,
+    pub dir: Option<String>,
+    pub confirm: Option<String>,
+    pub icon: Option<String>,
+    pub delay: Option<String>,
+    pub when: Option<String>,
+    pub admin: bool,
+    pub wait: bool,
+}
+
+/// 1 項目ぶんの行を、書かれたままの欄に分ける
+///
+/// 項目がちょうど 1 つでなければ `None`。**分け方はパーサと同じ関数**を通す。
+pub fn read_item(text: &str) -> Option<RawItem> {
+    let mut diags = Vec::new();
+    let mut stmts = split_statements(text, &mut diags);
+    if !diags.is_empty() || stmts.len() != 1 {
+        return None;
+    }
+    let Some(Stmt::Item(item)) = stmts.pop() else {
+        return None;
+    };
+
+    let (depth, all_mode, rest) = parse_markers(&item.text);
+    let fields = split_unescaped(rest, b'|');
+    if fields.len() > 3 {
+        return None;
+    }
+    let (name, extensions) = split_ext_spec(fields[0].trim());
+    let field = |index: usize| fields.get(index).map(|field| field.trim().to_string());
+    let value = |field: Option<(u32, String)>| field.map(|(_, value)| value);
+
+    Some(RawItem {
+        depth,
+        all_mode,
+        name: name.to_string(),
+        extensions: extensions.map(|spec| spec.split_whitespace().collect::<Vec<_>>().join(" ")),
+        path: field(1),
+        args: field(2),
+        dir: value(item.working_dir),
+        confirm: value(item.confirm),
+        icon: value(item.icon),
+        delay: value(item.delay),
+        when: value(item.when),
+        admin: item.admin.is_some(),
+        wait: item.wait.is_some(),
+    })
+}
+
 /// `:キーワード 値` を分解する
 fn split_keyword(rest: &str) -> (&str, &str) {
     let rest = rest.trim_start();
@@ -846,7 +909,7 @@ pub fn as_alias_def(text: &str) -> Option<(&str, &str)> {
 
 /// `[...]` だけの行ならその中身を返す
 ///
-/// **`extrun-make` の「貼り先のセクション」もここを呼ぶ。** 見分け方を 2 か所に
+/// **`extrun-make` の一覧（`doc.rs`）もここを呼ぶ。** 見分け方を 2 か所に
 /// 書くと、片方だけが `[a] b` のような行を通す事故になる。
 pub fn as_section(text: &str) -> Option<&str> {
     let inner = text.strip_prefix('[')?.strip_suffix(']')?;
@@ -1268,7 +1331,7 @@ fn build_item(
 /// 行頭マーカー（`>` と `+`）を読み取る
 ///
 /// マーカーは後ろに空白が続くときだけ有効。`+新規作成` はそのまま名前になる。
-fn parse_markers(text: &str) -> (usize, bool, &str) {
+pub fn parse_markers(text: &str) -> (usize, bool, &str) {
     let mut depth = 0;
     let mut all_mode = false;
     let mut rest = text;

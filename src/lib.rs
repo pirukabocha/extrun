@@ -5,7 +5,7 @@ ExtRun の中身
 読んで、ここに置いてあるモジュールを呼ぶだけになっている。
 
 **ライブラリに切り出してあるのは、設定ファイルを扱う道具を 2 つ目の実行ファイル
-から使うため。** 設定ファイルの数行を組み立てる GUI（`extrun-make`）が、
+から使うため。** 設定ファイルを管理する GUI（`extrun-make`）が、
 エスケープの規則（`text.rs`）と、起動されるコマンドラインの組み立て
 （`invoke::resolve_invocations`）を**同じ実装のまま**呼べる必要がある。
 書き直すと、CLAUDE.md に記録してある「`SPECIALS` が 2 か所に分かれて片方だけ
@@ -103,9 +103,7 @@ pub fn show_error_dialog(title: &str, message: &str) {
 /// 置けたらクリップボードが確保した領域の持ち主になるので、こちらでは解放しない。
 /// 失敗したぶんは解放しないまま残るが、めったに起きず量も小さい
 /// （`GlobalFree` はこの用途のためだけに `windows-sys` の定義を増やすことになる）。
-// `HWND` は参照しない番号で、無効な値なら Win32 側が失敗を返す
-#[allow(clippy::not_unsafe_ptr_arg_deref)]
-pub fn copy_to_clipboard(hwnd: HWND, text: &str) -> bool {
+pub(crate) fn copy_to_clipboard(hwnd: HWND, text: &str) -> bool {
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,

@@ -1,5 +1,5 @@
 /*!
-画面の組み立て（`DLGTEMPLATE`）
+項目の編集画面の組み立て（`DLGTEMPLATE`）
 
 **3 列にしてあるのは縦を押さえるため。** 2 段組みで縦に積むと、
 1920×1080 の 125%（15 型ノートの既定によくある組み合わせ）で詳細設定を
@@ -8,29 +8,27 @@
 1 列あたりの幅は 2 段組みのときとほぼ同じ（490 dlu を 2 分割 ≒ 700 dlu を
 3 分割）なので、欄が狭くなってはいない。
 
-    ┌ 作成した設定 ─────────────────────────────────────┐
-    │ 末尾に貼り付ければ…            [クリップボードにコピー] │
-    │ [.png .jpg]                                            │
+    ┌ 設定ファイルに書かれる内容 ───────────────────────┐
     │ + ZIP にまとめる (&Z) | %SystemRoot%\...\tar.exe        │
     └────────────────────────────────────────────────────────┘
     ┌① どんな項目に──┐ ┌② どの拡張子で───┐ ┌ 起動されるもの ─┐
     │                  │ └──────────────────┘ │                  │
-    │                  │ ┌③ 特殊表示────────┐ │                  │
+    │                  │ ┌③ いくつ選んだとき┐ │                  │
     └──────────────────┘ └──────────────────┘ └──────────────────┘
     ---------------- 詳細設定を開く ▼ ----------------
-    ┌実行のしかた──────┐ ┌場所と見た目──────┐ ┌表示の条件────────┐
+    ┌実行のしかた──────┐ ┌場所と見た目──────┐ ┌別名──────────────┐
     └──────────────────┘ └──────────────────┘ └──────────────────┘
-                                                     閉じる
+                                            OK   キャンセル
 
 **すべてグループ枠で囲む。** 3 列に分かれていると、どこからどこまでが
 1 つのまとまりなのかが見えないため。枠の見出しが段の見出しを兼ねるので、
 独立した見出しのラベルは置かない。
 
-**番号は入力する 3 つだけに付ける。** 結果の 2 枚（作成した設定・起動される
-もの）は題名で足りるし、番号を振ると「① 作成した設定」のように最初にやる
+**番号は入力する 3 つだけに付ける。** 結果の 2 枚（設定ファイルに書かれる内容・起動される
+もの）は題名で足りるし、番号を振ると「① 設定ファイルに書かれる内容」のように最初にやる
 ことではないものが先頭に来てしまう。
 
-**「作成した設定」は上部に横断させる。** 理由は 2 つある。
+**「設定ファイルに書かれる内容」は上部に横断させる。** 理由は 2 つある。
 
 - **中身が横に長い。** `+ ZIP にまとめる (&Z) | %SystemRoot%\System32\tar.exe
   | -a -c -f $d\images.zip $p` のような行は、列の幅（210 dlu）では折り返して
@@ -71,17 +69,8 @@ pub const ID_ALL_MODE: u16 = 109;
 pub const ID_EXT_KIND: u16 = 110;
 pub const ID_EXT: u16 = 111;
 pub const ID_EXT_STYLE: u16 = 112;
-pub const ID_SECTION_SPOT: u16 = 113;
 
-pub const ID_PLACE: u16 = 120;
-pub const ID_SUB_NAME: u16 = 121;
-pub const ID_SUB_KEY: u16 = 122;
-pub const ID_SEPARATOR: u16 = 123;
-
-pub const ID_PASTE_HINT: u16 = 130;
 pub const ID_OUTPUT: u16 = 131;
-pub const ID_COPY: u16 = 132;
-pub const ID_OPEN_CONFIG: u16 = 138;
 
 pub const ID_TRY_PATH: u16 = 133;
 pub const ID_TRY_BROWSE: u16 = 134;
@@ -104,7 +93,6 @@ pub const ID_ICON: u16 = 157;
 pub const ID_ICON_PICK: u16 = 159;
 pub const ID_ALIAS: u16 = 160;
 pub const ID_ALIAS_INSERT: u16 = 161;
-pub const ID_EXISTING: u16 = 162;
 pub const ID_WHEN: u16 = 158;
 
 /// 詳細設定を開いたときだけ見せるもの
@@ -121,15 +109,13 @@ pub const DETAIL_IDS: &[u16] = &[
     ID_DIR,
     ID_ICON,
     ID_ICON_PICK,
-    ID_WHEN,
     ID_ALIAS,
     ID_ALIAS_INSERT,
-    ID_EXISTING,
 ];
 
 /// 詳細設定の中のラベルや枠（ID を持たないものは隠せないので ID を振る）
 pub const DETAIL_DECOR_FIRST: u16 = 200;
-pub const DETAIL_DECOR_COUNT: u16 = 12;
+pub const DETAIL_DECOR_COUNT: u16 = 11;
 
 // --- 寸法（ダイアログ単位）---
 
@@ -165,7 +151,7 @@ const STYLE_CHECK: u32 = WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX as
 const STYLE_RADIO_FIRST: u32 =
     WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_GROUP | BS_AUTORADIOBUTTON as u32;
 const STYLE_RADIO: u32 = WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON as u32;
-/// 読み取り専用の複数行欄（作成した設定）
+/// 読み取り専用の複数行欄（設定ファイルに書かれる内容）
 ///
 /// `ES_READONLY` でも選択して Ctrl+C はできる。書き換えられるようにすると、
 /// 打ち込んだ内容が次の再組み立てで消えるので読み取り専用にしてある。
@@ -187,15 +173,15 @@ const STYLE_WRAP: u32 = WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_MULT
 /// 画面に合わせて縮めることはしない（入りきらないぶんはスクロールで見せる）。
 #[derive(Debug, Clone, Copy)]
 pub struct Elastic {
-    /// 作成した設定
+    /// 設定ファイルに書かれる内容
     pub output: i16,
     /// この設定で起動されるもの
     pub preview: i16,
 }
 
 impl Elastic {
-    /// 「作成した設定」のゆとりのある高さ（6 行ぶんほど）
-    const OUTPUT_IDEAL: i16 = 60;
+    /// 「設定ファイルに書かれる内容」のゆとりのある高さ（5 行ぶんほど）
+    const OUTPUT_IDEAL: i16 = 48;
     /// これ以上は縮めない（3 行ぶん）
     const FLOOR: i16 = 24;
 
@@ -228,7 +214,7 @@ fn columns_height(elastic: Elastic) -> i16 {
         .unwrap_or(0)
 }
 
-/// 3 列の上端（「作成した設定」の帯の下）
+/// 3 列の上端（「設定ファイルに書かれる内容」の帯の下）
 fn columns_top(elastic: Elastic) -> i16 {
     MARGIN + band_height(elastic) + 8
 }
@@ -256,7 +242,7 @@ fn expanded_height_for(elastic: Elastic) -> i16 {
 /// ここで終わる。
 const STYLE_SCROLL: u32 = WS_VSCROLL;
 
-/// メイン画面のテンプレートを組み立てる
+/// 項目の編集画面のテンプレートを組み立てる
 pub fn build() -> Template {
     let elastic = Elastic::ideal();
     let mut words: Vec<u16> = Vec::new();
@@ -273,16 +259,15 @@ pub fn build() -> Template {
     let folded_height = folded_height_for(elastic);
     let expanded_height = expanded_height_for(elastic);
 
-    // アプリの本体になるので、タスクバーに出て最小化もできる必要がある
     push_header_with(
         &mut words,
-        WS_MINIMIZEBOX | STYLE_SCROLL,
-        WS_EX_APPWINDOW,
+        STYLE_SCROLL,
+        0,
         DIALOG_WIDTH,
         // **作られたときの姿は畳んだ状態。** 開いたぶんは下にはみ出すが、
         // そこはスクロールで見せる
         folded_height,
-        "設定づくり ― ExtRun",
+        "項目の編集 ― ExtRun",
     );
 
     band(&mut words, elastic);
@@ -312,7 +297,7 @@ pub fn build() -> Template {
         LABEL_H,
         u16::MAX,
         ATOM_STATIC,
-        "実行前の確認・作業フォルダ・アイコン・管理者・順番・表示する条件・起動の間隔",
+        "実行前の確認・作業フォルダ・アイコン・管理者・順番・起動の間隔・別名の挿入",
     );
 
     detail(&mut words, detail_y, &mut decor);
@@ -327,18 +312,29 @@ pub fn build() -> Template {
         LABEL_H,
         ID_FOOTER_NOTE,
         ATOM_STATIC,
-        "書いた内容はどこにも保存されません",
+        "OK で一覧に戻ります。ファイルに書き込むのは、一覧の「保存」を押したときです",
     );
     push_item(
         &mut words,
         STYLE_DEFAULT_BUTTON,
+        DIALOG_WIDTH - MARGIN - 104,
+        expanded_footer,
+        50,
+        BUTTON_HEIGHT,
+        IDOK as u16,
+        ATOM_BUTTON,
+        "OK",
+    );
+    push_item(
+        &mut words,
+        STYLE_BUTTON,
         DIALOG_WIDTH - MARGIN - 50,
         expanded_footer,
         50,
         BUTTON_HEIGHT,
         IDCANCEL as u16,
         ATOM_BUTTON,
-        "閉じる",
+        "キャンセル",
     );
 
     Template {
@@ -410,7 +406,7 @@ fn column1(words: &mut Vec<u16>, top: i16) {
         LABEL_H,
         u16::MAX,
         ATOM_STATIC,
-        "半角英数字 1 文字。メニュー表示中にこのキーで実行できます",
+        "半角英数字 1 文字。メニューで押すと実行されます",
     );
     y += EDIT_H + LOOSE;
 
@@ -513,45 +509,21 @@ fn column1(words: &mut Vec<u16>, top: i16) {
 }
 
 // ---------------------------------------------------------------------------
-// ② どのファイルで表示するか / ③ メニューのどこに表示するか
+// ② どの拡張子で表示するか / ③ いくつ選んだときに表示するか
 // ---------------------------------------------------------------------------
 
 fn group2a_height() -> i16 {
     GROUP_TOP
-        + LABEL_H
-        + TIGHT
-        + EDIT_H
-        + LOOSE
-        + LABEL_H
-        + TIGHT
-        + EDIT_H
-        + 3
-        + LABEL_H
-        + LOOSE
-        + LABEL_H
-        + TIGHT
-        + EDIT_H
-        + LOOSE
-        + LABEL_H
-        + TIGHT
-        + EDIT_H
-        + 3
-        + LABEL_H
+        + (LABEL_H + TIGHT + EDIT_H + 3 + LABEL_H + LOOSE)
+        + (LABEL_H + TIGHT + EDIT_H + LOOSE)
+        + (LABEL_H + TIGHT + EDIT_H + 3 + LABEL_H)
         + GROUP_BOTTOM
 }
 
+/// ③ の枠は、① と下端が揃うところまで伸ばす
 fn group2b_height() -> i16 {
-    GROUP_TOP
-        + CHECK_H
-        + LOOSE
-        + LABEL_H
-        + TIGHT
-        + EDIT_H
-        + LOOSE
-        + LABEL_H
-        + TIGHT
-        + EDIT_H
-        + GROUP_BOTTOM
+    let own = GROUP_TOP + LABEL_H + TIGHT + EDIT_H + 3 + LABEL_H + GROUP_BOTTOM;
+    own.max(column1_base() - group2a_height() - 8)
 }
 
 fn column2_height() -> i16 {
@@ -570,6 +542,29 @@ fn column2(words: &mut Vec<u16>, top: i16) {
         group2a_height(),
         "② どの拡張子で表示するか",
     );
+
+    // **書き方を先に置く。** 既定の「見出しと同じ」ならこの下は要らない
+    label(words, x, &mut y, INNER_W, "拡張子の書き方");
+    push_item(
+        words,
+        STYLE_COMBOBOX,
+        x,
+        y,
+        INNER_W,
+        EDIT_H + 12 * 5,
+        ID_EXT_STYLE,
+        ATOM_COMBOBOX,
+        "",
+    );
+    y += EDIT_H + 3;
+    hint(
+        words,
+        x,
+        &mut y,
+        INNER_W,
+        "ふつうは「見出しと同じ」のままで構いません",
+    );
+    y += LOOSE;
 
     label(words, x, &mut y, INNER_W, "対象の種類");
     push_item(
@@ -595,64 +590,19 @@ fn column2(words: &mut Vec<u16>, top: i16) {
         INNER_W,
         "直に書き替えると、種類は「自分で指定」に変わります",
     );
-    y += LOOSE;
-
-    // **ラジオではなくコンボ。** 書き方が 5 つになると、並べたときの縦が
-    // 効いてくるうえ、下の 3 つ（差分）は使う人が限られる
-    label(words, x, &mut y, INNER_W, "拡張子の書き方");
-    push_item(
-        words,
-        STYLE_COMBOBOX,
-        x,
-        y,
-        INNER_W,
-        EDIT_H + 12 * 5,
-        ID_EXT_STYLE,
-        ATOM_COMBOBOX,
-        "",
-    );
-    y += EDIT_H + LOOSE;
-
-    label(words, x, &mut y, INNER_W, "貼り先のセクション");
-    push_item(
-        words,
-        STYLE_COMBOBOX,
-        x,
-        y,
-        INNER_W,
-        EDIT_H + 12 * 8,
-        ID_SECTION_SPOT,
-        ATOM_COMBOBOX,
-        "",
-    );
-    y += EDIT_H + 3;
-    hint(
-        words,
-        x,
-        &mut y,
-        INNER_W,
-        "差分（足す・引く・そのまま）を選んだときだけ使います",
-    );
 
     // --- ③ ---
     let third = top + group2a_height() + 8;
     let mut y = third + GROUP_TOP;
 
-    frame_box(words, frame, third, group2b_height(), "③ 特殊表示");
-
-    // **区切り線を先頭に置く。** サブメニューの欄の後ろにあると、
-    // サブメニューだけに効く設定に見えてしまう
-    check(
+    frame_box(
         words,
-        x,
-        &mut y,
-        INNER_W,
-        ID_SEPARATOR,
-        "この項目の前に区切り線を入れる（---）",
+        frame,
+        third,
+        group2b_height(),
+        "③ いくつ選んだときに表示するか",
     );
-    y += LOOSE;
-
-    label(words, x, &mut y, INNER_W, "メニューの階層位置");
+    label(words, x, &mut y, INNER_W, "メニューに表示する条件（:when）");
     push_item(
         words,
         STYLE_COMBOBOX,
@@ -660,45 +610,16 @@ fn column2(words: &mut Vec<u16>, top: i16) {
         y,
         INNER_W,
         EDIT_H + 12 * 3,
-        ID_PLACE,
+        ID_WHEN,
         ATOM_COMBOBOX,
         "",
     );
-    y += EDIT_H + LOOSE;
-
-    label(
-        words,
-        x,
-        &mut y,
-        INNER_W,
-        "サブメニューの名前とアクセスキー",
-    );
-    push_item(
-        words,
-        STYLE_EDIT,
-        x,
-        y,
-        INNER_W - 26,
-        EDIT_H,
-        ID_SUB_NAME,
-        ATOM_EDIT,
-        "",
-    );
-    push_item(
-        words,
-        STYLE_EDIT,
-        x + INNER_W - 22,
-        y,
-        22,
-        EDIT_H,
-        ID_SUB_KEY,
-        ATOM_EDIT,
-        "",
-    );
+    y += EDIT_H + 3;
+    hint(words, x, &mut y, INNER_W, "選んだ数で出し分けます");
 }
 
 // ---------------------------------------------------------------------------
-// 作成した設定（上部に横断する帯）
+// 設定ファイルに書かれる内容（上部に横断する帯）
 // ---------------------------------------------------------------------------
 
 /// 帯の幅（ウィンドウいっぱい）
@@ -706,17 +627,13 @@ const BAND_W: i16 = DIALOG_WIDTH - MARGIN * 2;
 const BAND_INNER: i16 = BAND_W - GROUP_PAD * 2;
 
 fn band_height(elastic: Elastic) -> i16 {
-    GROUP_TOP + BUTTON_HEIGHT + 3 + elastic.output + GROUP_BOTTOM
+    GROUP_TOP + elastic.output + GROUP_BOTTOM
 }
 
-/// 貼り先の案内とコピーのボタンを 1 行に並べ、その下に全幅の欄を置く
-///
-/// **案内とボタンを同じ行にする**のは、どちらも「この文字列をどうするか」の
-/// 話で、行を分けるとそのぶん欄が低くなるため。
 fn band(words: &mut Vec<u16>, elastic: Elastic) {
     let frame = col_x(0);
     let x = frame + GROUP_PAD;
-    let mut y = MARGIN + GROUP_TOP;
+    let y = MARGIN + GROUP_TOP;
 
     frame_box_wide(
         words,
@@ -724,45 +641,8 @@ fn band(words: &mut Vec<u16>, elastic: Elastic) {
         MARGIN,
         BAND_W,
         band_height(elastic),
-        "作成した設定",
+        "設定ファイルに書かれる内容",
     );
-
-    push_item(
-        words,
-        STYLE_STATIC,
-        x,
-        y + 3,
-        BAND_INNER - 200,
-        LABEL_H,
-        ID_PASTE_HINT,
-        ATOM_STATIC,
-        "",
-    );
-    // **コピー → 開く → 貼る、の順に並べる。** この 2 つは「作った文字列を
-    // どうするか」で続いているので、離さない
-    push_item(
-        words,
-        STYLE_BUTTON,
-        x + BAND_INNER - 194,
-        y,
-        90,
-        BUTTON_HEIGHT,
-        ID_COPY,
-        ATOM_BUTTON,
-        "クリップボードにコピー",
-    );
-    push_item(
-        words,
-        STYLE_BUTTON,
-        x + BAND_INNER - 100,
-        y,
-        100,
-        BUTTON_HEIGHT,
-        ID_OPEN_CONFIG,
-        ATOM_BUTTON,
-        "設定ファイルを開く",
-    );
-    y += BUTTON_HEIGHT + 3;
 
     push_item(
         words,
@@ -880,7 +760,7 @@ fn column3(words: &mut Vec<u16>, top: i16, elastic: Elastic) {
 // ---------------------------------------------------------------------------
 
 fn detail_height() -> i16 {
-    [behaviour_height(), when_height() + 8 + alias_height()]
+    [behaviour_height(), place_height(), alias_height()]
         .into_iter()
         .max()
         .unwrap_or(0)
@@ -1036,52 +916,10 @@ fn detail(words: &mut Vec<u16>, top: i16, decor: &mut u16) {
         "「選ぶ…」で一覧から選べます（番号を数えなくてよい）",
     );
 
-    // --- 表示の条件 ---
+    // --- 別名 ---
     let x = col_x(2);
-    group(words, x, top, COL_W, when_height(), decor, "表示の条件");
-    let mut y = top + 12;
-
-    decor_label(
-        words,
-        x + 6,
-        &mut y,
-        COL_W - 12,
-        decor,
-        "メニューに表示する条件（:when）",
-    );
-    push_item(
-        words,
-        STYLE_COMBOBOX,
-        x + 6,
-        y,
-        COL_W - 12,
-        EDIT_H + 12 * 3,
-        ID_WHEN,
-        ATOM_COMBOBOX,
-        "",
-    );
-    y += EDIT_H + 3;
-    decor_hint(
-        words,
-        x + 6,
-        &mut y,
-        COL_W - 12,
-        decor,
-        "選んだ数で出し分けます",
-    );
-
-    // --- 設定ファイルから読んだもの ---
-    let top = top + when_height() + 8;
     let mut y = top + GROUP_TOP;
-    group(
-        words,
-        col_x(2),
-        top,
-        COL_W,
-        alias_height(),
-        decor,
-        "設定ファイルから読んだもの",
-    );
+    group(words, x, top, COL_W, alias_height(), decor, "別名");
 
     decor_label(
         words,
@@ -1113,28 +951,16 @@ fn detail(words: &mut Vec<u16>, top: i16, decor: &mut u16) {
         ATOM_BUTTON,
         "挿入",
     );
-    y += EDIT_H + 3;
-    push_item(
-        words,
-        STYLE_STATIC,
-        x + 6,
-        y,
-        COL_W - 12,
-        LABEL_H * 2,
-        ID_EXISTING,
-        ATOM_STATIC,
-        "",
-    );
 }
 
-/// 「表示の条件」の枠の高さ
-fn when_height() -> i16 {
-    GROUP_TOP + LABEL_H + TIGHT + EDIT_H + 3 + LABEL_H + GROUP_BOTTOM
+/// 「場所と見た目」の枠の高さ
+fn place_height() -> i16 {
+    12 + (LABEL_H + TIGHT + EDIT_H + 3 + LABEL_H) * 2 + 5 + 10
 }
 
-/// 「設定ファイルから読んだもの」の枠の高さ
+/// 「別名」の枠の高さ
 fn alias_height() -> i16 {
-    GROUP_TOP + LABEL_H + TIGHT + EDIT_H + 3 + LABEL_H * 2 + GROUP_BOTTOM
+    GROUP_TOP + LABEL_H + TIGHT + EDIT_H + GROUP_BOTTOM
 }
 
 // ---------------------------------------------------------------------------

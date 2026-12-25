@@ -1,7 +1,7 @@
 /*!
-フォームの中身と、そこから設定ファイルの数行を組み立てる部分
+フォームの中身と、設定ファイルの項目との行き来（組み立てと読み戻し）
 
-**このファイルがこのツールの中身**で、画面（`layout.rs` / `main.rs`）は
+**このファイルがこのツールの中身**で、画面（`layout.rs` / `item.rs`）は
 `Form` を埋めてここを呼ぶだけの入れ物にしてある。組み立てを画面の側に書くと
 テストから触れなくなり、そのまま「動かしてみないと分からない」ものになる。
 
@@ -10,34 +10,27 @@
 ないので、**実際のパーサを通して名前が元に戻るか**で判定する。
 */
 
-use extrun::text::{escape_name, escape_path};
+use extrun::config;
+use extrun::text::{escape_name, escape_path, unescape, unescape_name};
 
-/// 拡張子をどこに書くか
+use crate::doc::marker;
+
+/// 拡張子の書き方
 ///
-/// 下の 3 つは**差分**なので、何からの差分なのかが決まらないと意味を持たない。
-/// 貼り先のセクションを選んでいないと出せない（`needs_section`）。
+/// 下の 2 つは、入っている見出し（サブメニューの中なら親）からの**差分**。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtStyle {
-    /// セクションの見出しにする（`[.png .jpg]` の行が付く）
-    Section,
-    /// 項目の行に書く（`名前 [.png .jpg] | …`）
-    ///
-    /// 符号なし＝完全置換なので、**どのセクションの下に貼っても同じように動く**。
-    PerItem,
-    /// 貼り先のセクションに足す（`名前 [+.svg]`）
-    Add,
-    /// 貼り先のセクションから引く（`名前 [-.jpg]`）
-    Remove,
-    /// 貼り先のセクションのまま使う（何も書かない）
+    /// 見出しと同じ（何も書かない）
     Inherit,
+    /// この項目だけの拡張子を書く（`名前 [.png .jpg] | …`）
+    PerItem,
+    /// 見出しに足す（`名前 [+.svg]`）
+    Add,
+    /// 見出しから引く（`名前 [-.jpg]`）
+    Remove,
 }
 
 impl ExtStyle {
-    /// 貼り先のセクションが決まっていないと使えないか
-    pub fn needs_section(self) -> bool {
-        matches!(self, ExtStyle::Add | ExtStyle::Remove | ExtStyle::Inherit)
-    }
-
     /// 各要素に付ける符号
     fn sign(self) -> &'static str {
         match self {
@@ -48,35 +41,18 @@ impl ExtStyle {
     }
 }
 
-/// 差分を書くときの貼り先のセクション
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SectionSpot {
-    /// この行の下に貼る（そのセクションの最後の中身の行）
-    pub line: u32,
-    /// `[.png .jpg]` のような見出しの姿
-    pub label: String,
-}
-
-/// 今あるサブメニューに入れるときの貼り先
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Spot {
-    /// 何階層目か（1 なら `>`、2 なら `>>`）
-    pub depth: usize,
-    /// この行の下に貼る
-    pub line: u32,
-    /// 「圧縮 > ZIP」
-    pub label: String,
-}
-
-/// メニューのどこに表示するか
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Placement {
-    /// メニューの一番上の階層
-    Root,
-    /// 新しいサブメニューを作る（親の行も一緒に書き出す）
-    NewSubmenu,
-    /// 今あるサブメニューの中（親の行は書かない）
-    Existing(Spot),
+/// 読み戻した欄の、画面に出した姿と元の字面
+///
+/// **触っていない欄は元の字面のまま書き戻す。** 名前の `&PNG` や `@別名` は
+/// 画面の姿から組み立て直すと別の書き方になるので、変えていないのに
+/// 書き換わる、ということが起きないようにする。
+#[derive(Debug, Clone, Default)]
+pub struct Source {
+    name: String,
+    key: String,
+    raw_name: String,
+    app: String,
+    raw_app: String,
 }
 
 /// `:when` の値
@@ -104,6 +80,11 @@ impl WhenKind {
 /// 混ざって、どちらを表示しているのか分からなくなる。
 #[derive(Debug, Clone)]
 pub struct Form {
+    /// 階層（一覧の側で決まる。画面には出さない）
+    pub depth: usize,
+    /// 読み戻した元の字面（新しい項目なら `None`）
+    pub source: Option<Source>,
+
     // --- ① どんな項目にするか ---
     pub name: String,
     /// アクセスキー（半角英数字 1 文字。空なら付けない）
@@ -121,15 +102,6 @@ pub struct Form {
     // --- ② どのファイルで表示するか ---
     pub extensions: String,
     pub ext_style: ExtStyle,
-    /// 差分を書くときの貼り先（選んでいなければ `None`）
-    pub section: Option<SectionSpot>,
-
-    // --- ③ メニューのどこに表示するか ---
-    pub placement: Placement,
-    pub submenu_name: String,
-    pub submenu_key: String,
-    /// この項目の前に区切り線を入れる
-    pub separator: bool,
 
     // --- 詳細設定 ---
     pub confirm: bool,
@@ -146,21 +118,16 @@ pub struct Form {
 impl Default for Form {
     fn default() -> Self {
         Form {
+            depth: 0,
+            source: None,
             name: String::new(),
             key: String::new(),
             app: String::new(),
             args: String::new(),
             no_args: false,
             all_mode: false,
-            // 空のまま `[]` を書き出すと「対象の指定が空＝すべての対象」という
-            // 意図しない意味になる。貼ってすぐ動く値から始める
-            extensions: "file".to_string(),
-            ext_style: ExtStyle::Section,
-            section: None,
-            placement: Placement::Root,
-            submenu_name: String::new(),
-            submenu_key: String::new(),
-            separator: false,
+            extensions: String::new(),
+            ext_style: ExtStyle::Inherit,
             confirm: false,
             confirm_message: String::new(),
             admin: false,
@@ -175,61 +142,113 @@ impl Default for Form {
 }
 
 impl Form {
-    /// 設定ファイルに貼り付ける数行を組み立てる
+    /// 設定ファイルの項目を読み戻す（`to_config` の逆）
+    ///
+    /// **画面で表せない書き方なら `None`。** 組み立て直したものを同じ関数で
+    /// 読み、欄がすべて一致したときだけ通す。表せない書き方を数え上げるやり方だと、
+    /// 漏れた 1 つが「開いて OK を押しただけで壊れる」になる。
+    pub fn from_item(text: &str) -> Option<Form> {
+        let raw = config::read_item(text)?;
+
+        let (name, position) = unescape_name(&raw.name);
+        let letter = position.and_then(|at| name[at..].chars().next());
+        // `名前 (&O)` は名前とキーに分ける。`&PNG` のように名前の中の文字に
+        // 付いているときは名前を削らない
+        let suffix = letter
+            .map(|letter| format!("({letter})"))
+            .unwrap_or_default();
+        let shown = match name.strip_suffix(&suffix) {
+            Some(rest) if !suffix.is_empty() && position == Some(name.len() - 2) => rest.trim_end(),
+            _ => &name,
+        };
+        let source = Source {
+            name: shown.to_string(),
+            key: letter.map(String::from).unwrap_or_default(),
+            app: raw.path.as_deref().map(unescape).unwrap_or_default(),
+            raw_app: raw.path.clone().unwrap_or_default(),
+            raw_name: raw.name.clone(),
+        };
+
+        let tokens: Vec<&str> = raw
+            .extensions
+            .iter()
+            .flat_map(|spec| spec.split_whitespace())
+            .collect();
+        let ext_style = match tokens.first() {
+            None => ExtStyle::Inherit,
+            Some(token) if token.starts_with('+') => ExtStyle::Add,
+            Some(token) if token.starts_with('-') => ExtStyle::Remove,
+            Some(_) => ExtStyle::PerItem,
+        };
+
+        let form = Form {
+            depth: raw.depth,
+            name: source.name.clone(),
+            key: source.key.clone(),
+            app: source.app.clone(),
+            args: raw.args.clone().unwrap_or_default(),
+            no_args: raw.args.as_deref() == Some(""),
+            all_mode: raw.all_mode,
+            extensions: tokens
+                .iter()
+                .map(|token| token.strip_prefix(ext_style.sign()).unwrap_or(token))
+                .collect::<Vec<_>>()
+                .join(" "),
+            ext_style,
+            confirm: raw.confirm.is_some(),
+            confirm_message: raw.confirm.clone().unwrap_or_default(),
+            admin: raw.admin,
+            wait: raw.wait,
+            delay: raw.delay.is_some(),
+            delay_ms: raw.delay.clone().unwrap_or_else(|| "300".to_string()),
+            when: match raw.when.as_deref() {
+                Some("single") => WhenKind::Single,
+                Some("multi") => WhenKind::Multi,
+                _ => WhenKind::Always,
+            },
+            dir: raw.dir.clone().unwrap_or_default(),
+            icon: raw.icon.clone().unwrap_or_default(),
+            source: Some(source),
+        };
+
+        (config::read_item(&form.to_config()) == Some(raw)).then_some(form)
+    }
+
+    /// 詳細設定の欄を使っているか
+    pub fn uses_details(&self) -> bool {
+        self.confirm
+            || self.admin
+            || self.wait
+            || self.delay
+            || !self.dir.is_empty()
+            || !self.icon.is_empty()
+    }
+
+    /// 設定ファイルに書く数行を組み立てる
     pub fn to_config(&self) -> String {
-        let mut out = String::new();
-
-        // --- セクションの見出し ---
-        //
-        // 同じ見出しをファイル内に何度書いてもよいので、末尾に貼るぶんには
-        // 毎回付けて構わない（仕様で決まっている）
-        if self.effective_ext_style() == ExtStyle::Section {
-            out.push('[');
-            out.push_str(self.extensions.trim());
-            out.push_str("]\r\n\r\n");
-        }
-
-        // --- サブメニューの親 ---
-        //
-        // **今あるサブメニューに入れるときは書かない。** 書くと同じ名前の親が
-        // 2 つ並ぶ
-        if self.placement == Placement::NewSubmenu {
-            out.push_str(&escape_name(self.submenu_name.trim()));
-            out.push_str(&accesskey(&self.submenu_key));
-            out.push_str("\r\n");
-        }
-
-        let marker = self.marker();
-        let marker = marker.as_str();
-
-        // --- 区切り線 ---
-        //
-        // 階層マーカーは項目と揃える。拡張子は**項目の行に書いているときだけ**
-        // 付ける（同じセクションの中なら区切り線も同じものを継承するので、
-        // 書かないと項目だけ消えて線が残る、ということが起きない）
-        if self.separator {
-            out.push_str(marker);
-            out.push_str("---");
-            if writes_suffix(self.effective_ext_style()) {
-                out.push_str(&self.extension_suffix());
-            }
-            out.push_str("\r\n");
-        }
+        let mut out = marker(self.depth);
 
         // --- 項目の行 ---
-        out.push_str(marker);
         if self.all_mode {
             out.push_str("+ ");
         }
-        out.push_str(&escape_name(self.name.trim()));
-        out.push_str(&accesskey(&self.key));
-        if writes_suffix(self.effective_ext_style()) {
-            out.push_str(&self.extension_suffix());
+        match &self.source {
+            Some(source) if source.name == self.name && source.key == self.key => {
+                out.push_str(&source.raw_name);
+            }
+            _ => {
+                out.push_str(&escape_name(self.name.trim()));
+                out.push_str(&accesskey(&self.key));
+            }
         }
+        out.push_str(&self.extension_suffix());
 
         if !self.app.trim().is_empty() {
             out.push_str(" | ");
-            out.push_str(&escape_path(self.app.trim()));
+            match &self.source {
+                Some(source) if source.app == self.app => out.push_str(&source.raw_app),
+                _ => out.push_str(&escape_path(self.app.trim())),
+            }
 
             // 欄を空にする（行末を `|` で終える）のと、欄ごと省くのは意味が違う。
             // 前者は引数なし、後者は `$p` が渡る
@@ -254,42 +273,6 @@ impl Form {
         out
     }
 
-    /// 行頭に付ける階層マーカー
-    fn marker(&self) -> String {
-        match &self.placement {
-            Placement::Root => String::new(),
-            Placement::NewSubmenu => "> ".to_string(),
-            Placement::Existing(spot) => format!("{} ", ">".repeat(spot.depth)),
-        }
-    }
-
-    /// 実際に使う拡張子の書き方
-    ///
-    /// **今あるサブメニューに入れるときは、必ず項目の行に書く。**
-    /// セクションの見出しを親と子のあいだに挟むと、そこから下の項目の対象が
-    /// まとめて変わってしまう（見出しは「以降の項目」に効く）。
-    fn effective_ext_style(&self) -> ExtStyle {
-        match self.placement {
-            Placement::Existing(_) => ExtStyle::PerItem,
-            _ => self.ext_style,
-        }
-    }
-
-    /// 何行目の下に貼るか（`None` なら末尾）
-    ///
-    /// **プレビューはここに差し込んで解析する。** 末尾に繋げると、`>` の付いた
-    /// 行がファイル最後のルート項目にぶら下がり、差分の書き方も別のセクションを
-    /// 継承してしまう。どちらもプレビューが嘘になる。
-    pub fn paste_line(&self) -> Option<u32> {
-        if let Placement::Existing(spot) = &self.placement {
-            return Some(spot.line);
-        }
-        if self.ext_style.needs_section() {
-            return self.section.as_ref().map(|section| section.line);
-        }
-        None
-    }
-
     /// `[.png .jpg]` や `[+.svg]` の形（項目の行に書くとき）
     ///
     /// **符号は各要素に付ける。** 別名は展開されてから空白で区切られるので、
@@ -298,11 +281,11 @@ impl Form {
     /// ときはプレビューがそのエラーを見せる — 黙って通すより気づける。
     fn extension_suffix(&self) -> String {
         let extensions = self.extensions.trim();
-        if extensions.is_empty() {
+        if extensions.is_empty() || self.ext_style == ExtStyle::Inherit {
             return String::new();
         }
 
-        let sign = self.effective_ext_style().sign();
+        let sign = self.ext_style.sign();
         if sign.is_empty() {
             return format!(" [{}]", extensions);
         }
@@ -347,47 +330,6 @@ impl Form {
 
         fields
     }
-
-    /// 貼り付け先の案内（「作成した設定」の見出しに添える）
-    ///
-    /// **末尾に貼るときは、書き方で文言を変えない。** かつては「見出しにする」
-    /// なら末尾、「項目の行に書く」なら「どのセクションの下でも同じように
-    /// 動きます」と出し分けていたが、どちらも言い過ぎだった。
-    ///
-    /// - 見出しを**ファイルの途中に貼ると、その下にある既存の項目の対象が
-    ///   まとめて変わる**（見出しは「以降の項目」に効くため）。「どこでもよい」
-    ///   と案内すると、黙って壊れる貼り方をさせてしまう
-    /// - 項目の行に書いた場合も、サブメニューの途中に貼れば階層が切れる
-    ///
-    /// **今あるサブメニューに入れるときだけは末尾では成立しない。**
-    /// 子の行は親の直後になければならないので、行番号で場所を伝える。
-    /// ファイルの途中に書き込む（＝この道具が設定ファイルを書き換える）のは
-    /// 避けたいので、**書かずに場所を教える**。
-    pub fn paste_hint(&self) -> String {
-        if let Placement::Existing(spot) = &self.placement {
-            return format!(
-                "extrun-config.txt の {} 行目、「{}」の最後の項目の下に貼り付けてください",
-                spot.line, spot.label
-            );
-        }
-        if self.ext_style.needs_section() {
-            return match &self.section {
-                Some(section) => format!(
-                    "extrun-config.txt の {} 行目、{} の最後の項目の下に貼り付けてください",
-                    section.line, section.label
-                ),
-                None => "貼り先のセクションを選んでください".to_string(),
-            };
-        }
-        "extrun-config.txt の末尾に貼り付ければ、そのまま動きます".to_string()
-    }
-}
-
-/// 項目の行に `[...]` を書く書き方か
-///
-/// 「セクションのまま使う」は**何も書かない**のが正解（書けば差分ではなくなる）。
-fn writes_suffix(style: ExtStyle) -> bool {
-    matches!(style, ExtStyle::PerItem | ExtStyle::Add | ExtStyle::Remove)
 }
 
 /// ` (&X)` の形にする。空なら何も付けない
@@ -406,7 +348,6 @@ fn accesskey(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use extrun::config;
 
     /// よくある形をひととおり埋めたフォーム
     fn 見本() -> Form {
@@ -417,6 +358,7 @@ mod tests {
             args: r"-a -c -f $d\images.zip $p".to_string(),
             all_mode: true,
             extensions: ".png .jpg .jpeg".to_string(),
+            ext_style: ExtStyle::PerItem,
             ..Form::default()
         }
     }
@@ -427,7 +369,7 @@ mod tests {
     /// どうかだけを見る。ここが通っていれば、`text::escape_name` の対象を
     /// 増やしても減らしても事故は起きない
     fn 通す(form: &Form) -> config::Parsed {
-        config::parse(&form.to_config())
+        config::parse(&format!("[folder]\r\n{}", form.to_config()))
     }
 
     fn 診断(parsed: &config::Parsed) -> String {
@@ -440,13 +382,10 @@ mod tests {
     }
 
     #[test]
-    fn 見本はそのまま貼れる形になる() {
-        let form = 見本();
+    fn 見本はこの形になる() {
         assert_eq!(
-            form.to_config().replace("\r\n", "\n"),
-            "[.png .jpg .jpeg]\n\
-             \n\
-             + ZIP にまとめる (&Z) | %SystemRoot%\\System32\\tar.exe | -a -c -f $d\\images.zip $p\n"
+            見本().to_config(),
+            "+ ZIP にまとめる (&Z) [.png .jpg .jpeg] | %SystemRoot%\\System32\\tar.exe | -a -c -f $d\\images.zip $p\r\n"
         );
     }
 
@@ -536,200 +475,107 @@ mod tests {
             app: r"@sys\tar.exe".to_string(),
             ..見本()
         };
-        let 設定 = format!("@sys = C:\\Windows\\System32\r\n{}", form.to_config());
+        let 設定 = format!(
+            "@sys = C:\\Windows\\System32\r\n[file]\r\n{}",
+            form.to_config()
+        );
         let parsed = config::parse(&設定);
         assert!(!parsed.has_error(), "{}", 診断(&parsed));
         assert_eq!(parsed.config.apps[0].path, r"C:\Windows\System32\tar.exe");
     }
 
-    #[test]
-    fn 項目の行に書くと見出しが付かない() {
-        let form = Form {
-            ext_style: ExtStyle::PerItem,
-            ..見本()
-        };
-        let text = form.to_config();
-        assert!(!text.contains("[.png .jpg .jpeg]\r\n\r\n"), "{}", text);
-        assert!(text.contains("(&Z) [.png .jpg .jpeg] |"), "{}", text);
-    }
-
-    /// 見出しが無いと項目だけでは通らないので、貼り先を足して確かめる
+    /// 符号なしなので、入っている `[folder]` を無視して置き換わる
     #[test]
     fn 項目の行に書いた拡張子が効く() {
-        let form = Form {
-            ext_style: ExtStyle::PerItem,
-            ..見本()
-        };
-        let parsed = config::parse(&format!("[folder]\r\n{}", form.to_config()));
-        assert!(!parsed.has_error(), "{}", 診断(&parsed));
-        // 符号なしなので、貼り先の [folder] を無視して置き換わる
+        let parsed = 通す(&見本());
         assert_eq!(parsed.config.apps[0].extensions, [".png", ".jpg", ".jpeg"]);
     }
 
-    fn 貼り先セクション() -> SectionSpot {
-        SectionSpot {
-            line: 12,
-            label: "[.png .jpg .gif]".to_string(),
-        }
-    }
-
     /// 符号は各要素に付ける（別名は展開後に空白で区切られるため）
-    #[test]
-    fn セクションに足す() {
-        let form = Form {
-            ext_style: ExtStyle::Add,
-            extensions: ".svg .eps".to_string(),
-            section: Some(貼り先セクション()),
-            ..見本()
-        };
-        let text = form.to_config().replace("\r\n", "\n");
-        assert!(text.contains("(&Z) [+.svg +.eps] |"), "{}", text);
-        assert!(!text.lines().any(|line| line.starts_with('[')), "{}", text);
-    }
-
-    #[test]
-    fn セクションから引く() {
-        let form = Form {
-            ext_style: ExtStyle::Remove,
-            extensions: ".jpg".to_string(),
-            section: Some(貼り先セクション()),
-            ..見本()
-        };
-        assert!(
-            form.to_config().contains("(&Z) [-.jpg] |"),
-            "{}",
-            form.to_config()
-        );
-    }
-
-    /// 「セクションのまま使う」は何も書かない（書けば差分ではなくなる）
-    #[test]
-    fn セクションのまま使うと何も書かない() {
-        let form = Form {
-            ext_style: ExtStyle::Inherit,
-            section: Some(貼り先セクション()),
-            ..見本()
-        };
-        let text = form.to_config();
-        assert!(!text.contains('['), "{}", text);
-        assert!(text.contains("(&Z) | %SystemRoot%"), "{}", text);
-    }
-
-    /// 差分は貼り先のセクションの中に差し込まないと、別のものからの差分になる
-    #[test]
-    fn 差分は貼り先の行を持つ() {
-        let form = Form {
-            ext_style: ExtStyle::Add,
-            section: Some(貼り先セクション()),
-            ..見本()
-        };
-        assert_eq!(form.paste_line(), Some(12));
-        assert!(
-            form.paste_hint().contains("12 行目"),
-            "{}",
-            form.paste_hint()
-        );
-        assert!(
-            form.paste_hint().contains("[.png .jpg .gif]"),
-            "{}",
-            form.paste_hint()
-        );
-    }
-
-    #[test]
-    fn 貼り先を選んでいなければそう言う() {
-        let form = Form {
-            ext_style: ExtStyle::Add,
-            section: None,
-            ..見本()
-        };
-        assert_eq!(form.paste_line(), None);
-        assert!(
-            form.paste_hint().contains("選んでください"),
-            "{}",
-            form.paste_hint()
-        );
-    }
-
-    /// 完全置換と差分で、書き方が変わることを 1 か所で確かめる
     #[test]
     fn 書き方ごとの姿() {
         let 姿 = |style: ExtStyle| {
             Form {
                 ext_style: style,
-                extensions: ".svg".to_string(),
-                section: Some(貼り先セクション()),
+                extensions: ".svg .eps".to_string(),
                 ..見本()
             }
             .to_config()
-            .replace("\r\n", "\n")
         };
-
-        assert!(姿(ExtStyle::Section).starts_with("[.svg]\n"));
-        assert!(姿(ExtStyle::PerItem).contains("[.svg]"));
-        assert!(姿(ExtStyle::Add).contains("[+.svg]"));
-        assert!(姿(ExtStyle::Remove).contains("[-.svg]"));
+        assert!(姿(ExtStyle::PerItem).contains(" [.svg .eps] |"));
+        assert!(姿(ExtStyle::Add).contains(" [+.svg +.eps] |"));
+        assert!(姿(ExtStyle::Remove).contains(" [-.svg -.eps] |"));
         assert!(!姿(ExtStyle::Inherit).contains('['));
     }
 
     #[test]
-    fn 新しいサブメニューは親の行から書き出す() {
+    fn 階層のぶんだけマーカーが付く() {
         let form = Form {
-            placement: Placement::NewSubmenu,
-            submenu_name: "圧縮".to_string(),
-            submenu_key: "A".to_string(),
-            ..見本()
+            depth: 2, ..見本()
         };
-        let parsed = 通す(&form);
-        assert!(!parsed.has_error(), "{}", 診断(&parsed));
-        assert_eq!(parsed.config.apps.len(), 1);
-        assert_eq!(parsed.config.apps[0].name, "圧縮 (A)");
-        assert_eq!(parsed.config.apps[0].submenu.len(), 1);
-        assert_eq!(parsed.config.apps[0].submenu[0].name, "ZIP にまとめる (Z)");
+        assert!(form.to_config().starts_with(">> + ZIP"));
+    }
+
+    /// 開いて何も変えなければ、書いてある内容は変わらない
+    #[test]
+    fn 読み戻して同じ内容になる() {
+        for 行 in [
+            "既定のアプリで開く | @win\\explorer.exe | $p",
+            "開く | @win\\notepad.exe",
+            "コマンド | cmd.exe |\r\n :dir $p",
+            ">> + &PNG に変換 [+.svg  +.eps] | a.exe | \"a b\" $p\r\n :delay off\r\n :wait",
+            "開く (&O) [-.jpg] | C:\\a^^b.exe\r\n | $p\r\n # 途中\r\n :confirm",
+            "Q^&A @名 | x^@y.exe\r\n :icon @a\\b.dll,3\r\n :admin\r\n :when multi",
+            "圧縮 (&A)",
+            "--- [folder @画像]",
+        ] {
+            let form = Form::from_item(行).unwrap_or_else(|| panic!("読めない: {}", 行));
+            assert_eq!(
+                config::read_item(&form.to_config()),
+                config::read_item(行),
+                "{}",
+                行
+            );
+        }
     }
 
     #[test]
-    fn 区切り線は項目と同じ階層に付く() {
-        let form = Form {
-            placement: Placement::NewSubmenu,
-            submenu_name: "圧縮".to_string(),
-            separator: true,
-            ..見本()
-        };
-        let parsed = 通す(&form);
-        assert!(!parsed.has_error(), "{}", 診断(&parsed));
-        let submenu = &parsed.config.apps[0].submenu;
-        assert_eq!(submenu.len(), 2);
-        assert!(submenu[0].is_separator());
+    fn 名前とアクセスキーを分けて読む() {
+        let 後ろ = Form::from_item("開く (&O) | a.exe").unwrap();
+        assert_eq!((後ろ.name.as_str(), 後ろ.key.as_str()), ("開く", "O"));
+        let 中 = Form::from_item("&PNG に | a.exe").unwrap();
+        assert_eq!((中.name.as_str(), 中.key.as_str()), ("PNG に", "P"));
     }
 
-    /// 項目だけに指定があると、区切り線にも同じものを付けないと線だけ残る
+    /// 名前を変えたら、キーは後ろに付け直す
     #[test]
-    fn 項目の行に書くときは区切り線にも拡張子を付ける() {
-        let form = Form {
-            ext_style: ExtStyle::PerItem,
-            separator: true,
-            ..見本()
-        };
-        assert!(
-            form.to_config().contains("--- [.png .jpg .jpeg]"),
-            "{}",
-            form.to_config()
-        );
+    fn 読み戻した名前を変えられる() {
+        let mut form = Form::from_item("開く (&O) | @a\\b.exe").unwrap();
+        form.name = "見る".to_string();
+        assert_eq!(form.to_config(), "見る (&O) | @a\\b.exe\r\n");
     }
 
-    /// 同じセクションの中なら継承するので、素の `---` でよい
+    /// 画面で表せない書き方は開かない（文字のまま直してもらう）
     #[test]
-    fn 見出しに書くときは区切り線に拡張子を付けない() {
-        let form = Form {
-            separator: true,
-            ..見本()
-        };
-        assert!(
-            form.to_config().contains("\r\n---\r\n"),
-            "{}",
-            form.to_config()
-        );
+    fn 表せない書き方は読まない() {
+        assert!(Form::from_item("X [+.a -.b] | a.exe").is_none());
+        assert!(Form::from_item("X [] | a.exe").is_none());
+        assert!(Form::from_item("X | | $p").is_none());
+        assert!(Form::from_item("A | a.exe\r\nB | b.exe").is_none());
+    }
+
+    /// フィクスチャは書式をひととおり使っている。読めたものは必ず同じ内容に戻る
+    #[test]
+    fn フィクスチャの項目を読み戻せる() {
+        let doc =
+            crate::doc::Document::parse(include_str!("../../../tests/fixtures/full-config.txt"));
+        let mut 読めない = Vec::new();
+        for block in &doc.blocks {
+            if block.item().is_some() && Form::from_item(&block.text()).is_none() {
+                読めない.push(block.text());
+            }
+        }
+        assert!(読めない.is_empty(), "{:#?}", 読めない);
     }
 
     #[test]
@@ -787,7 +633,7 @@ mod tests {
         assert!(text.contains(" :wait\n"), "{}", text);
         assert!(text.contains(" :when multi\n"), "{}", text);
 
-        let parsed = config::parse(&form.to_config());
+        let parsed = 通す(&form);
         assert!(!parsed.has_error(), "{}", 診断(&parsed));
         let item = &parsed.config.apps[0];
         assert!(item.admin);
@@ -813,91 +659,5 @@ mod tests {
     #[test]
     fn いつも表示するなら_when_を書かない() {
         assert!(!見本().to_config().contains(":when"));
-    }
-
-    /// 見出しをファイルの途中に貼ると下の項目の対象が変わるので、
-    /// 書き方によって案内を変えない
-    #[test]
-    fn 貼り先の案内は書き方で変わらない() {
-        let mut form = 見本();
-        let 案内 = form.paste_hint();
-        assert!(案内.contains("末尾"), "{}", 案内);
-        form.ext_style = ExtStyle::PerItem;
-        assert_eq!(form.paste_hint(), 案内);
-    }
-
-    fn 貼り先() -> Spot {
-        Spot {
-            depth: 2,
-            line: 34,
-            label: "圧縮 > ZIP".to_string(),
-        }
-    }
-
-    /// 今あるサブメニューに入れるときは、親の行を書かずにマーカーだけ付ける
-    #[test]
-    fn 今あるサブメニューには親を書かない() {
-        let form = Form {
-            placement: Placement::Existing(貼り先()),
-            ..見本()
-        };
-        let text = form.to_config().replace("\r\n", "\n");
-
-        assert!(text.starts_with(">> + ZIP にまとめる"), "{}", text);
-        // 項目の行の `[...]` は残る。書いてはいけないのは**見出しの行**
-        assert!(
-            !text.lines().any(|line| line.starts_with('[')),
-            "見出しの行を書いてはいけない: {}",
-            text
-        );
-    }
-
-    /// 見出しを親と子のあいだに挟むと、そこから下の対象がまとめて変わる
-    #[test]
-    fn 今あるサブメニューでは項目の行に書く() {
-        let form = Form {
-            placement: Placement::Existing(貼り先()),
-            ext_style: ExtStyle::Section,
-            ..見本()
-        };
-        assert_eq!(form.effective_ext_style(), ExtStyle::PerItem);
-        assert!(
-            form.to_config().contains("(&Z) [.png .jpg .jpeg] |"),
-            "{}",
-            form.to_config()
-        );
-    }
-
-    #[test]
-    fn 一階層目ならマーカーは一つ() {
-        let form = Form {
-            placement: Placement::Existing(Spot {
-                depth: 1,
-                ..貼り先()
-            }),
-            ..見本()
-        };
-        assert!(
-            form.to_config().starts_with("> + ZIP"),
-            "{}",
-            form.to_config()
-        );
-    }
-
-    #[test]
-    fn 今あるサブメニューは行番号で案内する() {
-        let form = Form {
-            placement: Placement::Existing(貼り先()),
-            ..見本()
-        };
-        let 案内 = form.paste_hint();
-        assert!(案内.contains("34 行目"), "{}", 案内);
-        assert!(案内.contains("圧縮 > ZIP"), "{}", 案内);
-        assert_eq!(form.paste_line(), Some(34));
-    }
-
-    #[test]
-    fn 末尾に貼るときは行番号を持たない() {
-        assert_eq!(見本().paste_line(), None);
     }
 }

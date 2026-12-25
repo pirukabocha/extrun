@@ -50,7 +50,7 @@ extrun.exe --help              # 使い方
 - **設定ファイルを `.sample.txt` にリネームして入れるのは意図的**。`extrun-config.txt` のまま同梱すると、更新版を同じフォルダに展開したユーザーの設定が上書きで消える。
 - **`LICENSE` の同梱は MIT の条件**（all copies に著作権表示を含める）なので外さない。
 - 同梱するファイルを増減するときは、ビルドスクリプトと `packaging/readme.txt` の「同梱ファイル」節の両方を直す。
-- **`extrun-make.exe` を同梱しても「exe を消せば完全にアンインストール」は保たれる**（レジストリも書かず、実行中にファイルも作らない）。**「ツールは必須にしない」を配布物の側でも守る** — `readme.txt`・`README.md`・仕様書のいずれにも「無くても設定は手で書けます」と書いてある。ここを落とすと、設定ファイルがツール専用の形式に見えてしまう。
+- **`extrun-make.exe` を同梱しても「exe を消せば完全にアンインストール」は保たれる**（レジストリも書かず、書き込むのは同じフォルダの設定ファイルと `.bak` だけ）。**「ツールは必須にしない」を配布物の側でも守る** — `readme.txt`・`README.md`・仕様書のいずれにも「無くても設定は手で書けます」と書いてある。ここを落とすと、設定ファイルがツール専用の形式に見えてしまう。
 - **`extrun.exe` に視覚スタイルのマニフェストを入れない**（起動速度）。`compile_for` による exe ごとのリソースの分かれ方は `.github/workflows/ci.yml` が見張っている — 崩れても見た目では気づけないため。
 - バージョンを上げるときに手で直すのは `Cargo.toml` / `packaging/readme.txt` の見出し / `CHANGELOG.md` の 3 か所。readme.txt の見出しがずれているとビルドスクリプトが止まる。`Cargo.lock` は `cargo build` が追随するので手作業は不要。上げたら `.\packaging\build-release.ps1` を通して、zip 名・`--version`・exe の VERSIONINFO まで揃っているか確かめる。
 - **ドキュメントの例示にバージョン番号を書かない。** 版が上がるたびに腐り、更新箇所が増えていく。`extrun-<version>-win-x64.zip` のような書き方にするか、明らかに架空の `v1.2.3` を使う。
@@ -61,7 +61,7 @@ extrun.exe --help              # 使い方
 
 起動 → メニュー表示 → 選択されたコマンドを spawn → 即終了、という一発実行のプロセス。常駐しない。自前のメッセージループは無く、`TrackPopupMenu` を `TPM_RETURNCMD` で同期的に呼んで戻り値からアクションを引く（`window_proc` はほぼ `DefWindowProcW` への委譲で、`select-first` のタイマーだけを受ける）。実行中にファイルを書き出すことは一切ない。
 
-**中身は `src/lib.rs`（ライブラリ）にあり、`src/main.rs` は引数を読んで呼び分けるだけの入口。** 引数の解釈（`take_options` / `take_config_path` / `Overrides`）だけが実行ファイル固有なので `main.rs` に残し、`Target` と `show_error_dialog` は複数のモジュールから参照されるので `lib.rs` に置く。ライブラリに切り出してあるのは、設定ファイルの数行を組み立てる 2 つ目の実行ファイル（`extrun-make`）が、**エスケープの規則（`text.rs`）とコマンドラインの組み立て（`invoke::resolve_invocations`）を同じ実装のまま呼ぶ**ため。書き直すと「`SPECIALS` が 2 か所に分かれて片方だけ直す」事故をプロセスをまたいで再現することになり、ライブプレビューも「表示と実行がずれない」という不変条件の外側に出る。
+**中身は `src/lib.rs`（ライブラリ）にあり、`src/main.rs` は引数を読んで呼び分けるだけの入口。** 引数の解釈（`take_options` / `take_config_path` / `Overrides`）だけが実行ファイル固有なので `main.rs` に残し、`Target` と `show_error_dialog` は複数のモジュールから参照されるので `lib.rs` に置く。ライブラリに切り出してあるのは、設定ファイルを管理する 2 つ目の実行ファイル（`extrun-make`）が、**エスケープの規則（`text.rs`）とコマンドラインの組み立て（`invoke::resolve_invocations`）を同じ実装のまま呼ぶ**ため。書き直すと「`SPECIALS` が 2 か所に分かれて片方だけ直す」事故をプロセスをまたいで再現することになり、ライブプレビューも「表示と実行がずれない」という不変条件の外側に出る。
 
 - **`pub mod` にするのは外から実際に呼ばれているものだけ**（`main.rs` が使う `check` / `config` / `console` / `menu` / `preview` と、`extrun-make` のために開けた `dialog` / `filter` / `icon` / `placeholder` / `text`。開けた理由は `lib.rs` に 1 つずつ書いてある）。残りは `pub(crate) mod` に留める。全部を `pub` にすると使われなくなった関数への `dead_code` 警告が出なくなり、消し忘れが静かに残る。必要になった時点で 1 つずつ開け、**なぜ外から要るのかを添える**。
 - **ライブラリになったのでドキュメントの ```` ``` ```` が doctest として走る。** 言語名の無いフェンスは Rust として compile されるので、コードでない図には ```` ```text ```` と書く（`dialog.rs` の `DLGTEMPLATE` の図がこれで落ちた）。
@@ -160,7 +160,7 @@ extrun.exe --help              # 使い方
 - `check.rs` — 実行ファイルのパスと `+` の `$p` の書き方、アクセスキーの重複、届かない `:confirm`、取り出せない `:icon` に対する警告。
 - `main.rs` — `take_options` によるコマンドライン引数の切り出し（`--at` / `--select-first` / `--no-select-first`）。`Overrides` は `Option` で「指定なし」と「明示的に no」を区別する。
 - `filter.rs` — **`tests/fixtures/full-config.txt` をフィクスチャとして**、対象の種類ごとに構築されるメニューの項目数と並び順を突き合わせる。フィクスチャを編集すると落ちるので、そのときは期待値も合わせて更新する（期待値を一度 `0` にして走らせると、失敗メッセージに実際の数が並ぶ）。**同梱サンプル（`extrun-config.txt`）も別のテストが読み**、書式エラーが無いことと項目数が増えていないことを見張る。
-- `extrun-make` — 設定の組み立てとパーサを通した往復（`form.rs`）、プレビュー（`live.rs`）、設定ファイルの読み取り（`existing.rs`）、画面の寸法（`layout.rs`）など。`edits.rs` にはウィンドウが要る `#[ignore]` 付きのテストが 1 つある。
+- `extrun-make` — 設定ファイルの往復と並べ替え（`doc.rs`）、フォームの組み立てと読み戻し（`form.rs`）、保存と控え（`store.rs`）、一覧の形（`manage.rs`）、プレビュー（`live.rs`）、画面の寸法（`layout.rs`）など。**`doc.rs` と `form.rs` は `tests/fixtures/full-config.txt` も読む**ので、フィクスチャに書式を足すと読み戻しまで確かめられる。`edits.rs` にはウィンドウが要る `#[ignore]` 付きのテストが 1 つある。
 
 `cargo test` は 4 つのターゲットを走らせる。**ライブラリ（大半のテストはここ）／`extrun`（`main.rs` の引数の切り出しだけ）／`extrun-make`／doctest**。どれかだけを見るときは `--lib` / `--bin extrun` / `--bin extrun-make` / `--doc` を付ける。
 
@@ -175,7 +175,7 @@ extrun.exe --help              # 使い方
 
 ## extrun-make（設定づくり）
 
-設定ファイルの数行を組み立てて渡すだけの 2 つ目の実行ファイル。**設定ファイルは読むだけで書き戻さない。ツールは必須にしない**（設定は手で書けるまま）。画面や組み立ての決まりは `src/bin/extrun-make/CLAUDE.md` に分けてある。**そのフォルダを触る前に必ず読むこと。** 本体側の `text.rs` / `config.rs` / `filter.rs` / `preview.rs` / `icon.rs` / `dialog.rs` / `placeholder.rs` を変えるときも、このツールが同じ関数を呼んでいるので影響を確かめる。
+設定ファイル全体を一覧で管理し、項目をフォームで編集する 2 つ目の実行ファイル。**書き込むのは「保存」を押したときの設定ファイル（と控えの `.bak`）だけ。ツールは必須にしない**（設定は手で書けるまま）。**`extrun.exe` が実行中にファイルを書かないという約束は変わらない。**画面や組み立ての決まりは `src/bin/extrun-make/CLAUDE.md` に分けてある。**そのフォルダを触る前に必ず読むこと。** 本体側の `text.rs` / `config.rs` / `filter.rs` / `preview.rs` / `icon.rs` / `dialog.rs` / `placeholder.rs` を変えるときも、このツールが同じ関数を呼んでいるので影響を確かめる。
 
 ## 関連ドキュメント
 
