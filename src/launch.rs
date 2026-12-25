@@ -76,6 +76,9 @@ pub(crate) fn launch_all(name: &str, invocations: &[Invocation], delay: u32, wai
     // 持つのは 1 つだけでよい（待つ相手は常に直前の 1 つ）
     let mut running: Option<Running> = None;
 
+    // `:wait` と `:delay` の併記で、次を起動する前に間隔を空ける必要があるか
+    let mut gap = false;
+
     // 1 歩ぶんの起動。`:wait` では「起動してよいか」の問い合わせを兼ねる
     let mut launch = |index: usize| -> progress::Step {
         if running.as_mut().is_some_and(Running::alive) {
@@ -83,6 +86,12 @@ pub(crate) fn launch_all(name: &str, invocations: &[Invocation], delay: u32, wai
         }
         // ハンドルはここで閉じる（次を起動する前に手放す）
         running = None;
+        // 間隔は終わったところから数える。起動に失敗したときや終了を見届けられない
+        // ときも同じだけ空ける（引き継ぎ型のアプリへの保険として使えるように）
+        if std::mem::take(&mut gap) {
+            return progress::Step::Ended;
+        }
+        gap = wait && delay > 0;
 
         let invocation = &invocations[index];
 
@@ -163,7 +172,8 @@ fn launch_in_order(total: usize, delay: u32, launch: &mut dyn FnMut(usize) -> pr
                     std::thread::sleep(Duration::from_millis(u64::from(delay)));
                 }
             }
-            progress::Step::Busy => {
+            // `Ended` が返るのは `:wait` で 2 件以上のときだけで、ここには来ない
+            progress::Step::Busy | progress::Step::Ended => {
                 std::thread::sleep(Duration::from_millis(u64::from(progress::POLL_INTERVAL_MS)))
             }
             progress::Step::Stop => break,
@@ -796,6 +806,28 @@ mod tests {
         assert!(
             かかった時間 >= Duration::from_secs(2),
             "重ねて起動していない（{:?}）",
+            かかった時間
+        );
+
+        // `:delay` を併記したら、**終わってから**さらに間隔を空ける。起動した時点から
+        // 数えていると、1 つぶん（約 2 秒）が間隔（1.5 秒）を呑み込んでしまう
+        let invocations: Vec<Invocation> = (0..2)
+            .map(|_| Invocation {
+                program: PathBuf::from("C:\\Windows\\System32\\cmd.exe"),
+                args: ["/c", "ping", "-n", "3", "127.0.0.1"]
+                    .map(String::from)
+                    .to_vec(),
+                working_dir: "C:\\Windows\\System32".to_string(),
+                admin: false,
+            })
+            .collect();
+        let 開始 = std::time::Instant::now();
+        let run = launch_all("テスト", &invocations, 1500, true);
+        let かかった時間 = 開始.elapsed();
+        assert_eq!(run.started, 2);
+        assert!(
+            かかった時間 >= Duration::from_secs(3),
+            "終わってから間隔を空けている（{:?}）",
             かかった時間
         );
     }

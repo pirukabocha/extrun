@@ -88,6 +88,11 @@ pub enum Step {
     ///
     /// 番号は進めず、次の鳴動でもう一度尋ねる。
     Busy,
+    /// 直前のプロセスが終わった（`:wait` と `:delay` を併記したとき）
+    ///
+    /// 番号は進めず、`:delay` ぶんの間隔を**ここから**数えて、過ぎたらもう一度
+    /// 尋ねる。起動した時点から数えると、処理が間隔より長いときに間が空かない。
+    Ended,
     /// 以降を起動しない（UAC を断られた）
     Stop,
 }
@@ -101,7 +106,8 @@ pub enum Step {
 /// という見張りはここでは効かない — 起動の直前にハンドルを手放しているため。
 ///
 /// 狙って再現するのは難しいが、起きたときに原因へたどり着けない種類の不具合なので、
-/// 印を 1 つ立てて塞いでおく。**ダイアログは 1 つのスレッドでしか動かない**ので、
+/// 印を 1 つ立てて塞いでおく。タイマーだけでなく「一時停止 / 再開」のボタンも同じ経路に
+/// 入れるので、どちらも `ProgressData` を借りる前に見る。**ダイアログは 1 つのスレッドでしか動かない**ので、
 /// 厳密な順序付けは要らない（`Relaxed` で足りる）。
 static LAUNCHING: AtomicBool = AtomicBool::new(false);
 
@@ -311,11 +317,7 @@ unsafe extern "system" fn dialog_proc(
 
                 // 1 つ目は待たずに起動する。押した直後に何も起きないと、選び直したく
                 // なって二重に起動される。待つのは起動と起動の「あいだ」
-                LAUNCHING.store(true, Ordering::Relaxed);
-                let again = step(hwnd, data);
-                LAUNCHING.store(false, Ordering::Relaxed);
-
-                if again {
+                if step(hwnd, data) {
                     SetTimer(hwnd, TIMER_ID, data.tick_ms(), None);
                 }
 
@@ -338,22 +340,23 @@ unsafe extern "system" fn dialog_proc(
                     if data.resume_at.is_some_and(|at| Instant::now() < at) {
                         return 1;
                     }
-                    LAUNCHING.store(true, Ordering::Relaxed);
                     step(hwnd, data);
-                    LAUNCHING.store(false, Ordering::Relaxed);
                 }
                 1
             }
 
             WM_COMMAND => {
                 let control = (wparam & 0xFFFF) as u16;
-                let Some(data) = data_of(hwnd) else {
-                    return 0;
-                };
 
                 match control {
                     ID_PAUSE => {
-                        toggle_pause(hwnd, data);
+                        // 起動処理の途中なら捨てる（`WM_TIMER` と同じ理由）
+                        if LAUNCHING.load(Ordering::Relaxed) {
+                            return 1;
+                        }
+                        if let Some(data) = data_of(hwnd) {
+                            toggle_pause(hwnd, data);
+                        }
                         1
                     }
                     id if id == IDCANCEL as u16 => {
@@ -397,9 +400,19 @@ unsafe fn step(hwnd: HWND, data: &mut ProgressData) -> bool {
     unsafe {
         let index = data.next;
 
-        match (data.launch)(index) {
+        LAUNCHING.store(true, Ordering::Relaxed);
+        let result = (data.launch)(index);
+        LAUNCHING.store(false, Ordering::Relaxed);
+
+        match result {
             // まだ起動できない。次の鳴動でもう一度尋ねる
             Step::Busy => {
+                update_status(hwnd, data);
+                return true;
+            }
+            Step::Ended => {
+                data.resume_at =
+                    Some(Instant::now() + Duration::from_millis(u64::from(data.delay)));
                 update_status(hwnd, data);
                 return true;
             }
@@ -417,10 +430,6 @@ unsafe fn step(hwnd: HWND, data: &mut ProgressData) -> bool {
             EndDialog(hwnd, IDOK as isize);
             return false;
         }
-
-        // 起動できたので、`:delay` ぶんの間隔をここから数え直す
-        data.resume_at = (data.wait && data.delay > 0)
-            .then(|| Instant::now() + Duration::from_millis(u64::from(data.delay)));
 
         true
     }
@@ -445,7 +454,12 @@ unsafe fn toggle_pause(hwnd: HWND, data: &mut ProgressData) {
         // 止めているあいだに `:delay` の分は過ぎたものとして扱う（押してから
         // さらに待たされると、効いていないように見える）
         data.resume_at = None;
-        if step(hwnd, data) {
+        let mut again = step(hwnd, data);
+        // 止めているあいだに終わっていたときも、間隔は過ぎたものとして続ける
+        if data.resume_at.take().is_some() {
+            again = step(hwnd, data);
+        }
+        if again {
             SetTimer(hwnd, TIMER_ID, data.tick_ms(), None);
         }
     }
