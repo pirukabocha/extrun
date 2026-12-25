@@ -92,7 +92,7 @@ impl Existing {
             // 壊れているファイルから読んだ階層は当てにならない
             Vec::new()
         } else {
-            collect_submenus(&parsed.config.apps)
+            collect_submenus(&parsed.config.apps, &text)
         };
         let sections = if parsed.has_error() {
             Vec::new()
@@ -219,13 +219,19 @@ fn last_content_line(lines: &[&str], from: u32, to: u32) -> u32 {
 /// **2 階層目まで。** 3 階層目に足すのは `>` を 1 つ書き足せば済むし、
 /// そこまで並べると一覧が読めなくなる（`extrun-make` の役目は最初の 1 歩を
 /// 楽にすることで、メニュー全体の編集ではない）。
-fn collect_submenus(items: &[MenuItem]) -> Vec<Submenu> {
+fn collect_submenus(items: &[MenuItem], text: &str) -> Vec<Submenu> {
+    let lines: Vec<&str> = text.lines().collect();
     let mut found = Vec::new();
-    walk_submenus(items, &mut Vec::new(), &mut found);
+    walk_submenus(items, &lines, &mut Vec::new(), &mut found);
     found
 }
 
-fn walk_submenus(items: &[MenuItem], path: &mut Vec<String>, found: &mut Vec<Submenu>) {
+fn walk_submenus(
+    items: &[MenuItem],
+    lines: &[&str],
+    path: &mut Vec<String>,
+    found: &mut Vec<Submenu>,
+) {
     for item in items {
         if !item.has_submenu() {
             continue;
@@ -235,11 +241,11 @@ fn walk_submenus(items: &[MenuItem], path: &mut Vec<String>, found: &mut Vec<Sub
         found.push(Submenu {
             label: path.join(" > "),
             depth: path.len(),
-            last_line: last_line(item),
+            last_line: last_line(item, lines),
         });
 
         if path.len() < 2 {
-            walk_submenus(&item.submenu, path, found);
+            walk_submenus(&item.submenu, lines, path, found);
         }
         path.pop();
     }
@@ -249,13 +255,25 @@ fn walk_submenus(items: &[MenuItem], path: &mut Vec<String>, found: &mut Vec<Sub
 ///
 /// **子の下に貼る**ので、親の行ではなく末端まで見る。ここを親の行にすると、
 /// 既にある子より前に割り込んでしまう。
-fn last_line(item: &MenuItem) -> u32 {
+///
+/// **項目の続きの行（`|` と `:`）も含める。** `MenuItem::line` は項目の先頭行
+/// なので、そのすぐ下に貼ると続きの `:confirm` や `:admin` が貼った項目の方へ
+/// 移ってしまう。
+fn last_line(item: &MenuItem, lines: &[&str]) -> u32 {
+    let mut last = item.line;
+    for (index, text) in lines.iter().enumerate().skip(item.line as usize) {
+        let head = text.trim_start();
+        if head.starts_with(['|', ':']) {
+            last = index as u32 + 1;
+        } else if !head.is_empty() && !head.starts_with('#') {
+            break;
+        }
+    }
+
     item.submenu
         .iter()
-        .map(last_line)
-        .chain(std::iter::once(item.line))
-        .max()
-        .unwrap_or(item.line)
+        .map(|child| last_line(child, lines))
+        .fold(last, u32::max)
 }
 
 /// `extrun.exe` と同じフォルダの `extrun-config.txt`
@@ -423,7 +441,7 @@ mod tests {
     fn 階層(本文: &str) -> Vec<Submenu> {
         let parsed = config::parse(本文);
         assert!(!parsed.has_error());
-        collect_submenus(&parsed.config.apps)
+        collect_submenus(&parsed.config.apps, 本文)
     }
 
     #[test]
@@ -459,6 +477,21 @@ mod tests {
         // 「圧縮」の末端も「圧縮 > ZIP」の末端も、いちばん下の子の行
         assert_eq!(階層[0].last_line, 5);
         assert_eq!(階層[1].last_line, 5);
+    }
+
+    /// 続きの行の手前に貼ると、`:confirm` や `:admin` が貼った項目へ移る
+    #[test]
+    fn 貼る先は最後の子の続きの行より下() {
+        let 本文 = "[file]\r\n\
+            圧縮\r\n\
+            > 消す\r\n\
+            \x20| C:\\a.exe | $p\r\n\
+            # 間のコメントと空行は項目を終わらせない\r\n\
+            \r\n\
+            \x20:confirm 本当に消しますか\r\n\
+            # 次の項目の説明\r\n\
+            開く | C:\\b.exe\r\n";
+        assert_eq!(階層(本文)[0].last_line, 7);
     }
 
     /// 3 階層目は並べない（`>` を 1 つ書き足せば済む）
