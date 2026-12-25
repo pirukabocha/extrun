@@ -104,6 +104,8 @@ struct App {
     existing: existing::Existing,
     /// 「対象の種類」コンボの行が何を指すか
     ext_kinds: Vec<ExtKind>,
+    /// そのコンボで今選ばれている行（見出しをどちら向きに越えるかを決める）
+    ext_row: i32,
     /// 別名を挿し込む先（最後にフォーカスがあった欄）
     last_edit: u16,
 
@@ -144,6 +146,7 @@ fn main() {
         count: Count::One,
         existing: existing::Existing::load(),
         ext_kinds: Vec::new(),
+        ext_row: 0,
         last_edit: ID_APP,
         virtual_px: 0,
         scroll: 0,
@@ -289,6 +292,7 @@ unsafe fn init(hwnd: HWND, app: &mut App) {
         combo_select(hwnd, ID_INSERT_LIST, 0);
 
         write_form(hwnd, &app.form);
+        sync_ext_kind(hwnd, app);
         set_text(hwnd, ID_TRY_PATH, &app.try_path);
         check(hwnd, ID_COUNT_ONE, true);
         app.updating = false;
@@ -403,6 +407,10 @@ unsafe fn command(hwnd: HWND, app: &mut App, id: u16, notify: u32) -> isize {
         let changed = matches!(notify, EN_CHANGE | BN_CLICKED | CBN_SELCHANGE);
         if changed && !app.updating {
             read_form(hwnd, app);
+            // 拡張子を手で書き替えたら、「対象の種類」も合う行へ動かす
+            if id == ID_EXT {
+                sync_ext_kind(hwnd, app);
+            }
             sync_enabled(hwnd, &app.form);
             rebuild(hwnd, app);
             return 1;
@@ -479,8 +487,6 @@ unsafe fn write_form(hwnd: HWND, form: &Form) {
         set_text(hwnd, ID_EXT, &form.extensions);
         set_text(hwnd, ID_DELAY_MS, &form.delay_ms);
 
-        // ひな型に当てはまれば選んでおく。当てはまらなければ「自分で指定」
-        combo_select(hwnd, ID_EXT_KIND, 0);
         combo_select(hwnd, ID_PLACE, 0);
         combo_select(hwnd, ID_WHEN, 0);
         combo_select(hwnd, ID_EXT_STYLE, 0);
@@ -960,16 +966,25 @@ fn extension_kinds(existing: &existing::Existing) -> (Vec<ExtKind>, Vec<String>)
 /// 「対象の種類」で選ばれたものを拡張子の欄へ流す
 unsafe fn choose_extension_kind(hwnd: HWND, app: &mut App) {
     unsafe {
-        let index = combo_selection(hwnd, ID_EXT_KIND).max(0) as usize;
-        let kind = app.ext_kinds.get(index).copied().unwrap_or(ExtKind::Custom);
+        let picked = combo_selection(hwnd, ID_EXT_KIND).max(0);
+        let row = skip_header(&app.ext_kinds, app.ext_row, picked);
+        if row != picked {
+            combo_select(hwnd, ID_EXT_KIND, row);
+        }
+        // 見出しを選んで元の行へ戻ったときは、何も変わっていない
+        if row == app.ext_row {
+            return;
+        }
+        app.ext_row = row;
+        let kind = app
+            .ext_kinds
+            .get(row as usize)
+            .copied()
+            .unwrap_or(ExtKind::Custom);
 
         match kind {
-            // 見出しは選ばせない。今の拡張子に合う行へ戻す
-            ExtKind::Header => {
-                let back = current_ext_kind(app);
-                combo_select(hwnd, ID_EXT_KIND, back);
-                return;
-            }
+            // `skip_header` が飛ばすので来ない
+            ExtKind::Header => return,
             // 拡張子の欄へ移って中身を選択状態にする
             ExtKind::Custom => {
                 let field = GetDlgItem(hwnd, ID_EXT as i32);
@@ -993,6 +1008,27 @@ unsafe fn choose_extension_kind(hwnd: HWND, app: &mut App) {
         read_form(hwnd, app);
         rebuild(hwnd, app);
     }
+}
+
+/// 見出しの行を選ばせない
+///
+/// 隣から見出しに乗ったとき（↑↓ キー）は、**同じ向きにもう 1 行進める**。
+/// 元の行へ戻すだけだと、キーでは見出しの向こう側へ行けない。離れた見出しを
+/// 直に選んだときは元の行へ戻す。見出しは先頭にも末尾にも来ない。
+fn skip_header(kinds: &[ExtKind], from: i32, to: i32) -> i32 {
+    if kinds.get(to as usize) != Some(&ExtKind::Header) {
+        return to;
+    }
+    match to - from {
+        step @ (1 | -1) => to + step,
+        _ => from,
+    }
+}
+
+/// 「対象の種類」を、いまの拡張子に合う行へ動かす
+unsafe fn sync_ext_kind(hwnd: HWND, app: &mut App) {
+    app.ext_row = current_ext_kind(app);
+    unsafe { combo_select(hwnd, ID_EXT_KIND, app.ext_row) };
 }
 
 /// いまの拡張子に当てはまるコンボの行（無ければ「自分で指定」）
@@ -1182,4 +1218,34 @@ unsafe fn combo_select(hwnd: HWND, id: u16, index: i32) {
 
 unsafe fn combo_selection(hwnd: HWND, id: u16) -> i32 {
     unsafe { SendMessageW(GetDlgItem(hwnd, id as i32), CB_GETCURSEL, 0, 0) as i32 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 並びは「自分で指定・見出し・別名・見出し・ひな型 2 つ」
+    const 並び: &[ExtKind] = &[
+        ExtKind::Custom,
+        ExtKind::Header,
+        ExtKind::Alias(0),
+        ExtKind::Header,
+        ExtKind::Preset(0),
+        ExtKind::Preset(1),
+    ];
+
+    #[test]
+    fn 矢印キーは見出しを越えて進む() {
+        assert_eq!(skip_header(並び, 0, 1), 2);
+        assert_eq!(skip_header(並び, 2, 3), 4);
+        assert_eq!(skip_header(並び, 4, 3), 2);
+        assert_eq!(skip_header(並び, 2, 1), 0);
+        assert_eq!(skip_header(並び, 4, 5), 5);
+    }
+
+    #[test]
+    fn 離れた見出しを選んだら元の行へ戻る() {
+        assert_eq!(skip_header(並び, 5, 1), 5);
+        assert_eq!(skip_header(並び, 0, 3), 0);
+    }
 }
