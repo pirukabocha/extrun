@@ -190,7 +190,12 @@ fn enable_dpi_awareness() {
 fn main() {
     enable_dpi_awareness();
 
-    let args: Vec<String> = env::args().skip(1).collect();
+    // `env::args` は、文字として壊れた名前のファイルが 1 つあるだけで落ちる。
+    // 置き換え文字にしておけば、その 1 つだけが「見つからない」になる
+    let args: Vec<String> = env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
 
     // 設定ファイルの指定は `--check` より前に切り出す（`--check --config x` が効くように）。
     // エラーの出し先は、コンソールに出す 2 つのモードかどうかで決める
