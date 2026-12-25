@@ -6,7 +6,8 @@
 */
 
 use extrun::dialog::*;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{GetDC, GetTextExtentPoint32W, ReleaseDC, SelectObject};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -256,6 +257,7 @@ pub fn list(
             | WS_TABSTOP
             | WS_BORDER
             | WS_VSCROLL
+            | WS_HSCROLL
             | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32,
         MARGIN,
         MARGIN + label_h + 4,
@@ -305,6 +307,28 @@ pub fn list(
     (result > 0).then(|| (result as usize - 1, state.selected))
 }
 
+/// いちばん長い行の幅（ピクセル。余白を含む）
+unsafe fn widest(control: HWND, rows: &[String]) -> usize {
+    unsafe {
+        let dc = GetDC(control);
+        let font = SendMessageW(control, WM_GETFONT, 0, 0);
+        let old = SelectObject(dc, font as _);
+        let width = rows
+            .iter()
+            .map(|row| {
+                let wide = to_wide(row);
+                let mut size: SIZE = std::mem::zeroed();
+                GetTextExtentPoint32W(dc, wide.as_ptr(), wide.len() as i32 - 1, &mut size);
+                size.cx
+            })
+            .max()
+            .unwrap_or(0);
+        SelectObject(dc, old);
+        ReleaseDC(control, dc);
+        width as usize + 8
+    }
+}
+
 unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> isize {
     unsafe {
         let control = GetDlgItem(hwnd, ID_LIST as i32);
@@ -315,6 +339,13 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 let wide = to_wide(row);
                 SendMessageW(control, LB_ADDSTRING, 0, wide.as_ptr() as LPARAM);
             }
+            // 幅に入りきらない行は、横に送って読めるようにする
+            SendMessageW(
+                control,
+                LB_SETHORIZONTALEXTENT,
+                widest(control, state.rows),
+                0,
+            );
             SendMessageW(control, LB_SETCURSEL, state.selected.unwrap_or(0), 0);
             SetFocus(control);
             return 0;

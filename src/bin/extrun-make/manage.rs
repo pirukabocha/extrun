@@ -22,7 +22,7 @@ use extrun::dialog::*;
 use extrun::text::escape_name;
 use extrun::{Target, check, filter, menu};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
+use windows_sys::Win32::Graphics::Gdi::{COLOR_WINDOW, GetSysColor, InvalidateRect};
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, IsWindowEnabled, SetFocus, VK_DELETE,
@@ -44,6 +44,7 @@ const ID_TREE: u16 = 102;
 const ID_DETAIL: u16 = 103;
 const ID_STATUS: u16 = 104;
 const ID_SHOW_MENU: u16 = 105;
+const ID_WARNINGS: u16 = 106;
 
 const ID_ADD_ITEM: u16 = 110;
 const ID_ADD_SUBMENU: u16 = 111;
@@ -76,6 +77,9 @@ const WM_VIEW_PICKED: u32 = WM_APP + 1;
 
 /// 「拡張子」の一覧の先頭（選ぶと欄を空にする）
 const WHOLE: &str = "設定ファイル全体";
+
+/// 注意のある項目の文字色（白地で読める濃さの赤茶。0x00BBGGRR）
+const WARNING_COLOR: u32 = 0x0000_38C0;
 
 // --- 寸法（ダイアログ単位）---
 const TREE_W: i16 = 330;
@@ -353,7 +357,18 @@ fn template() -> Vec<u32> {
     }
 
     // --- 下の帯 ---
-    text(&mut words, MARGIN, bottom + 3, TREE_W, ID_STATUS, "");
+    text(&mut words, MARGIN, bottom + 3, TREE_W - 70, ID_STATUS, "");
+    push_item(
+        &mut words,
+        STYLE_BUTTON,
+        MARGIN + TREE_W - 66,
+        bottom,
+        66,
+        BUTTON_HEIGHT,
+        ID_WARNINGS,
+        ATOM_BUTTON,
+        "注意を見る...",
+    );
     for (index, (id, label)) in [(ID_SAVE, "保存"), (IDCANCEL as u16, "閉じる")]
         .into_iter()
         .enumerate()
@@ -418,6 +433,11 @@ unsafe extern "system" fn dialog_proc(
                         SetWindowLongPtrW(hwnd, DWLP_MSGRESULT as i32, 1);
                         return 1;
                     }
+                    NM_CUSTOMDRAW => {
+                        let result = color_warning(&mut *(lparam as *mut NMTVCUSTOMDRAW));
+                        SetWindowLongPtrW(hwnd, DWLP_MSGRESULT as i32, result as isize);
+                        return 1;
+                    }
                     TVN_KEYDOWN if (*(lparam as *const NMTVKEYDOWN)).wVKey == VK_DELETE => {
                         PostMessageW(hwnd, WM_COMMAND, ID_DELETE as WPARAM, 0);
                     }
@@ -455,6 +475,25 @@ unsafe extern "system" fn dialog_proc(
 
             _ => 0,
         }
+    }
+}
+
+/// 注意のある項目だけ文字色を変える（目印は `insert` が `lParam` に入れておく）
+///
+/// 選んでいる行と、背景が白でない配色（ハイコントラストなど）では変えない。
+/// 決め打ちの色が背景に沈んで、かえって読めなくなる。
+fn color_warning(draw: &mut NMTVCUSTOMDRAW) -> u32 {
+    match draw.nmcd.dwDrawStage {
+        CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
+        CDDS_ITEMPREPAINT => {
+            let selected = draw.nmcd.uItemState & CDIS_SELECTED != 0;
+            let white = unsafe { GetSysColor(COLOR_WINDOW) } == 0x00FF_FFFF;
+            if draw.nmcd.lItemlParam != 0 && !selected && white {
+                draw.clrText = WARNING_COLOR;
+            }
+            CDRF_DODEFAULT
+        }
+        _ => CDRF_DODEFAULT,
     }
 }
 
@@ -499,7 +538,8 @@ fn command(hwnd: HWND, app: &mut App, id: u16, notify: u32) {
             }
         }
         ID_SETTINGS => edit_settings(hwnd, app),
-        ID_ALIASES => edit_aliases(hwnd, app),
+        ID_ALIASES => edit_aliases(hwnd, app, 0),
+        ID_WARNINGS => show_warnings(hwnd, app),
         ID_OPEN => clip::open_config(hwnd, &app.store.path),
         ID_RELOAD => reload(hwnd, app),
         ID_SAVE => {
@@ -1002,8 +1042,50 @@ fn first_error(text: &str) -> Result<(), String> {
     }
 }
 
-fn edit_aliases(hwnd: HWND, app: &mut App) {
-    let mut row = 0;
+/// 注意の一覧を出し、選ばれたものの場所へ移る
+fn show_warnings(hwnd: HWND, app: &mut App) {
+    let names = names(&app.doc);
+    let rows: Vec<String> = app
+        .warnings
+        .iter()
+        .map(|(index, text)| {
+            // 別名は一覧に並ばないので名前が空になる
+            let name = match names[*index].as_str() {
+                "" => app.doc.blocks[*index].text().trim().to_string(),
+                name => name.to_string(),
+            };
+            format!("{}　→　{}", existing::head(&name, 40), text)
+        })
+        .collect();
+    let picked = list(
+        hwnd,
+        "注意の一覧",
+        "このままでも保存できますが、思ったとおりに動かないかもしれない所です。\n選んで「移動」を押すと、その項目へ移ります。",
+        &rows,
+        Some(0),
+        &["移動"],
+    );
+    let Some((_, Some(row))) = picked else {
+        return;
+    };
+    let index = app.warnings[row].0;
+
+    if let Some(alias) = app.doc.alias_blocks().iter().position(|at| *at == index) {
+        edit_aliases(hwnd, app, alias);
+        return;
+    }
+    // 絞り込みで隠れているなら、全体の表示に戻す
+    if !app.nodes.iter().any(|(at, _)| *at == index) {
+        unsafe { set_text(hwnd, ID_VIEW, "") };
+    }
+    let folded = folded(hwnd, app);
+    show_tree(hwnd, app, Some(index));
+    fold(hwnd, app, &folded);
+    unsafe { SetFocus(GetDlgItem(hwnd, ID_TREE as i32)) };
+}
+
+/// `row` は最初に選んでおく行
+fn edit_aliases(hwnd: HWND, app: &mut App, mut row: usize) {
     loop {
         let blocks = app.doc.alias_blocks();
         let rows: Vec<String> = blocks
@@ -1446,17 +1528,15 @@ unsafe fn insert(
     found: &mut Vec<(usize, HTREEITEM)>,
 ) {
     for node in nodes {
-        let mark = if warned.contains(&node.index) {
-            "⚠ "
-        } else {
-            ""
-        };
+        let is_warned = warned.contains(&node.index);
+        let mark = if is_warned { "⚠ " } else { "" };
         let mut text = to_wide(&format!("{}{}", mark, names[node.index]));
         unsafe {
             let mut data: TVINSERTSTRUCTW = std::mem::zeroed();
             data.hParent = parent;
             data.hInsertAfter = TVI_LAST;
-            data.Anonymous.item.mask = TVIF_TEXT;
+            data.Anonymous.item.mask = TVIF_TEXT | TVIF_PARAM;
+            data.Anonymous.item.lParam = is_warned as LPARAM;
             data.Anonymous.item.pszText = text.as_mut_ptr();
             let handle = SendMessageW(tree, TVM_INSERTITEMW, 0, &data as *const _ as LPARAM);
             found.push((node.index, handle));
@@ -1604,6 +1684,11 @@ fn show_status(hwnd: HWND, app: &App) {
         set_text(hwnd, ID_STATUS, &status);
         SetWindowTextW(hwnd, title.as_ptr());
         enable(hwnd, ID_SAVE, dirty);
+        enable(
+            hwnd,
+            ID_WARNINGS,
+            app.broken.is_none() && !app.warnings.is_empty(),
+        );
     }
 }
 
