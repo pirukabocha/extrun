@@ -317,6 +317,16 @@ fn write_prompts(item: &MenuItem, base: &PathPlaceholders, ctx: &RunContext, out
         let message = base.replace(prompt.message, ctx);
         let default_value = base.replace(prompt.default_value, ctx);
 
+        // 選択式の既定値は選択肢の並び。実行時に最初から選ばれているのは先頭
+        let default_value = if prompt.rule == crate::prompt::Rule::List {
+            crate::prompt::list_options(&default_value)
+                .first()
+                .map(|first| first.to_string())
+                .unwrap_or_default()
+        } else {
+            default_value
+        };
+
         let (value, note) = if default_value.is_empty() {
             (format!("<{}>", message), "（既定値なし）")
         } else {
@@ -390,6 +400,17 @@ mod tests {
         // 引数にも同じ値が入る
         assert!(text.contains("引数　　　　  1280"), "{}", text);
         assert!(text.contains("引数　　　　  <出力名>"), "{}", text);
+    }
+
+    /// 選択式の `=` の後ろは選択肢の並び。実行時に最初から選ばれている先頭を入れる
+    #[test]
+    fn 選択式は先頭の選択肢で埋める() {
+        let config =
+            config_of("[.txt]\n変換 | C:\\Windows\\notepad.exe | -q $?list{品質=85, 95, 100}");
+        let text = report(&config, &[target("a.txt")], &ctx());
+
+        assert!(text.contains("品質 [選択]  → 85（既定値）"), "{}", text);
+        assert!(text.contains("引数　　　　  85\r\n"), "{}", text);
     }
 
     /// 説明と既定値の中のプレースホルダーも解決される
