@@ -8,7 +8,7 @@
 
 use std::ptr::null_mut;
 
-use extrun::dialog::{show_modal, to_wide};
+use extrun::dialog::to_wide;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 // SetScrollInfo だけが Controls 側にある（SCROLLINFO と GetScrollInfo は
@@ -147,20 +147,12 @@ pub fn edit(owner: HWND, form: Form, context: Context) -> Option<Form> {
     // 書いてある詳細設定が隠れていると、無いものと思われる
     app.expanded = app.form.uses_details();
 
-    let result = show_modal(
-        &template.words,
+    let result = show_dialog(
         owner,
+        &template.words,
         Some(dialog_proc),
         &mut app as *mut App as LPARAM,
     );
-
-    // 組み立てを誤ると -1 が返るだけで理由が出ないので、黙って捨てない
-    if result == -1 {
-        warn(
-            owner,
-            "画面を組み立てられませんでした。\nExtRun の作者に知らせてください。",
-        );
-    }
     (result == 1).then_some(app.form)
 }
 

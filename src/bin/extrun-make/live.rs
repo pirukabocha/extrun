@@ -244,13 +244,17 @@ fn writes_item(config_text: &str) -> bool {
 
 /// 項目の行から、名前として書かれた部分を取り出す
 ///
-/// 行頭の `>` `+` `-` は階層マーカー・まとめて渡す印・区切り線と決まる
-/// （名前の側にあるものは `text::escape_name` が `^>` のように守るため）。
+/// 行頭の `>` `+` は階層マーカーとまとめて渡す印。区切り線は `---` ちょうどの
+/// ときだけで、手書きの `- 開く` はふつうの名前（元の字面のまま届く）。
 fn item_name(line: &str) -> &str {
     let name = line.split('|').next().unwrap_or("");
     let name = name.trim_start_matches(['>', '+', ' ', '\t']).trim();
     // 区切り線（`---`）は名前ではない
-    if name.starts_with('-') { "" } else { name }
+    if name.split('[').next().unwrap_or("").trim() == "---" {
+        ""
+    } else {
+        name
+    }
 }
 
 /// ツールが作った行が、繋げた本文の何行目から何行目までにあるか
@@ -390,6 +394,16 @@ mod tests {
     fn 区切り線だけなら案内を出す() {
         let 本文 = describe("[file]\r\n\r\n--- [.png]\r\n\r\n", r"C:\a.png", Count::One);
         assert!(本文.contains("まだ項目がありません"), "{}", 本文);
+    }
+
+    /// 手書きの項目は元の字面のまま開くので、`^` の付かない `-` も届く
+    #[test]
+    fn ハイフンで始まる名前も項目として扱う() {
+        for 名前 in ["- 開く", "-開く", "----- 開く"] {
+            let 設定 = format!("[file]\r\n{} | C:\\a.exe | $p\r\n", 名前);
+            let 本文 = describe(&設定, r"C:\folder\README", Count::One);
+            assert!(本文.contains(r"C:\a.exe"), "{}: {}", 名前, 本文);
+        }
     }
 
     #[test]

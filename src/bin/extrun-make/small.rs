@@ -121,24 +121,13 @@ pub fn ask(owner: HWND, ask: &Ask) -> Option<String> {
     );
 
     let mut state = AskState { ask, answer: None };
-    show(
+    show_dialog(
         owner,
-        &words,
+        &to_dword_buffer(&words),
         Some(ask_proc),
         &mut state as *mut AskState as LPARAM,
     );
     state.answer
-}
-
-fn show(owner: HWND, words: &[u16], proc: DLGPROC, data: LPARAM) -> isize {
-    let result = show_modal(&to_dword_buffer(words), owner, proc, data);
-    if result == -1 {
-        warn(
-            owner,
-            "画面を組み立てられませんでした。\nExtRun の作者に知らせてください。",
-        );
-    }
-    result
 }
 
 unsafe extern "system" fn ask_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> isize {
@@ -298,9 +287,9 @@ pub fn list(
     );
 
     let mut state = ListState { rows, selected };
-    let result = show(
+    let result = show_dialog(
         owner,
-        &words,
+        &to_dword_buffer(&words),
         Some(list_proc),
         &mut state as *mut ListState as LPARAM,
     );

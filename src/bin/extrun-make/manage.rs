@@ -110,14 +110,16 @@ impl App {
             .errors()
             .map(|diag| format!("{} 行目  {}", diag.line, diag.message))
             .collect();
+        let doc = Document::parse(&text);
         App {
+            // 読んだ文字列と比べると、最後の改行が無いだけで未保存に見える
             saved: if store.exists() {
-                text.clone()
+                doc.render()
             } else {
                 String::new()
             },
             store,
-            doc: Document::parse(&text),
+            doc,
             broken: (!errors.is_empty()).then(|| errors.join("\r\n")),
             warnings: Vec::new(),
             nodes: Vec::new(),
@@ -153,19 +155,12 @@ pub fn run() {
         });
     }
 
-    let result = show_modal(
-        &template(),
+    show_dialog(
         null_mut(),
+        &template(),
         Some(dialog_proc),
         &mut app as *mut App as LPARAM,
     );
-    // 組み立てを誤ると -1 が返るだけで理由が出ないので、黙って捨てない
-    if result == -1 {
-        warn(
-            null_mut(),
-            "画面を組み立てられませんでした。\nExtRun の作者に知らせてください。",
-        );
-    }
 }
 
 fn open() -> Result<App, String> {
@@ -850,7 +845,13 @@ fn ask_section(hwnd: HWND, app: &App, title: &str, initial: &str) -> Option<Stri
 }
 
 fn delete(hwnd: HWND, app: &mut App, index: usize) {
-    let inside = app.doc.subtree(index).len() - 1;
+    // 別名は一緒に消えない（`Document::remove`）ので数えない
+    let inside = app
+        .doc
+        .subtree(index)
+        .skip(1)
+        .filter(|i| app.doc.blocks[*i].level().is_some())
+        .count();
     if inside > 0 {
         let text = format!(
             "中にある {} 件も一緒に削除します。よろしいですか？\n\n{}",
@@ -1773,6 +1774,24 @@ mod tests {
         assert_eq!(sample_target(&doc, 位置("開く")), r"C:\folder\file.png");
         assert_eq!(sample_target(&doc, 位置("PNG に")), r"C:\folder\file.jpg");
         assert_eq!(sample_target(&doc, 位置("メモ")), live::DEFAULT_TARGET);
+    }
+
+    #[test]
+    fn 開いただけでは未保存にならない() {
+        let path = std::env::temp_dir().join(format!("extrun-make-dirty-{}", std::process::id()));
+        for 本文 in [
+            "[.png]\r\nX | a.exe\r\n",
+            "[.png]\r\nX | a.exe",
+            "[.png]\nX | a.exe\r\nY | b.exe\n",
+        ] {
+            std::fs::write(&path, 本文).unwrap();
+            let (store, text) = Store::open(path.clone()).unwrap();
+            let mut app = App::load(store, text);
+            assert!(!app.dirty(), "{:?}", 本文);
+            app.doc.remove(1);
+            assert!(app.dirty(), "{:?}", 本文);
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

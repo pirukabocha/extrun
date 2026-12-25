@@ -256,7 +256,10 @@ impl Form {
                 out.push_str(" |");
             } else if !self.args.trim().is_empty() {
                 out.push_str(" | ");
-                out.push_str(self.args.trim());
+                // 貼り付けた改行をそのまま書くと、続きが別の項目になり、
+                // 下の `:confirm` や `:admin` がそちらに付いてしまう
+                let lines: Vec<&str> = self.args.trim().lines().map(str::trim).collect();
+                out.push_str(&lines.join(" "));
             }
         }
         out.push_str("\r\n");
@@ -586,6 +589,22 @@ mod tests {
         };
         let parsed = 通す(&form);
         assert_eq!(parsed.config.apps[0].args, ["$p"]);
+    }
+
+    /// 続きが別の項目になると、確認や管理者権限がそちらへ移ってしまう
+    #[test]
+    fn 引数の改行は空白にする() {
+        let form = Form {
+            args: "-a\r\n-b $p\r\n".to_string(),
+            confirm: true,
+            admin: true,
+            ..見本()
+        };
+        let parsed = 通す(&form);
+        assert_eq!(parsed.config.apps.len(), 1);
+        let item = &parsed.config.apps[0];
+        assert_eq!(item.args, ["-a", "-b", "$p"]);
+        assert!(item.confirm.is_some() && item.admin);
     }
 
     /// 欄を空にする（行末を `|` で終える）のは、欄ごと省くのとは別の意味

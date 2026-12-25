@@ -306,16 +306,28 @@ impl Document {
         to
     }
 
+    /// 中身ごと消す。あいだに書かれた別名は残す（ほかで使われていることがある）
     pub fn remove(&mut self, index: usize) {
         let range = self.subtree(index);
-        self.blocks.drain(range);
+        let kept: Vec<Block> = self
+            .blocks
+            .drain(range)
+            .skip(1)
+            .filter(|block| block.kind == Kind::Other)
+            .collect();
+        self.blocks.splice(index..index, kept);
     }
 
     /// 中身ごと写しを作り、すぐ後ろに置く。戻り値は写しの位置
     pub fn duplicate(&mut self, index: usize) -> usize {
         let range = self.subtree(index);
         let end = range.end;
-        let mut copy: Vec<Block> = self.blocks[range].to_vec();
+        // 別名まで写すと、重複した定義になる
+        let mut copy: Vec<Block> = self.blocks[range]
+            .iter()
+            .filter(|block| block.kind != Kind::Other)
+            .cloned()
+            .collect();
         // 上の説明まで 2 つ並べない
         copy[0].lead.retain(|line| line.trim().is_empty());
         self.blocks.splice(end..end, copy);
@@ -662,6 +674,22 @@ mod tests {
         assert_eq!(名前(&doc), ["中を見る"]);
         assert!(doc.render().contains("@b = "));
         assert!(!doc.render().contains("変換"));
+    }
+
+    #[test]
+    fn 項目のあいだの別名は巻き添えにしない() {
+        let 本文 = "[.png]\r\nA | a.exe\r\n@b = C:\\y\r\nB | b.exe\r\n\
+            [.txt]\r\nC | @b\\c.exe\r\n";
+        let mut doc = Document::parse(本文);
+        doc.remove(0);
+        assert_eq!(doc.render(), "@b = C:\\y\r\n[.txt]\r\nC | @b\\c.exe\r\n");
+        // 別名そのものは消せる
+        doc.remove(0);
+        assert!(doc.alias_blocks().is_empty());
+
+        let mut doc = Document::parse(本文);
+        doc.duplicate(0);
+        assert_eq!(名前(&doc), ["A", "B", "A", "B", "C"]);
     }
 
     #[test]

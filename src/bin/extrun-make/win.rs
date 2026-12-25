@@ -4,7 +4,7 @@ Win32 の細かいところ（欄の読み書きとメッセージ）
 画面が 2 つに分かれているので、どちらからも使うものをここに置く。
 */
 
-use extrun::dialog::to_wide;
+use extrun::dialog::{show_modal, to_wide};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -27,6 +27,20 @@ pub fn message(owner: HWND, text: &str, style: u32) -> i32 {
 
 pub fn warn(owner: HWND, text: &str) {
     message(owner, text, MB_OK | MB_ICONWARNING);
+}
+
+/// ダイアログを出し、閉じるまで待つ
+///
+/// 組み立てを誤ると -1 が返るだけで理由が出ないので、黙って捨てない。
+pub fn show_dialog(owner: HWND, template: &[u32], proc: DLGPROC, data: LPARAM) -> isize {
+    let result = show_modal(template, owner, proc, data);
+    if result == -1 {
+        warn(
+            owner,
+            "画面を組み立てられませんでした。\nExtRun の作者に知らせてください。",
+        );
+    }
+    result
 }
 
 pub unsafe fn get_text(hwnd: HWND, id: u16) -> String {
