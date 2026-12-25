@@ -41,7 +41,6 @@ use extrun::dialog::{
     ATOM_BUTTON, ATOM_EDIT, ATOM_STATIC, BUTTON_HEIGHT, MARGIN, STYLE_BUTTON, STYLE_DEFAULT_BUTTON,
     STYLE_EDIT, STYLE_STATIC, push_header, push_item, to_dword_buffer, to_wide,
 };
-use extrun::text::expand_env;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     DrawFocusRect, FillRect, GetSysColorBrush, HDC, InvalidateRect,
@@ -168,6 +167,10 @@ fn count_icons(path: &str) -> u32 {
 struct Picker {
     /// 打たれたままのパス（`%SystemRoot%` などを含む）
     path: String,
+    /// 今ある設定ファイルの本文（`@別名` を解決するため）
+    prefix: String,
+    /// 別名と環境変数を解決した、実際のパス（`reload` で決まる）
+    resolved: PathBuf,
     /// 「よく使う」の 3 つ目に入れる、メイン画面の「起動するアプリ」
     app: String,
     slots: Vec<Slot>,
@@ -183,19 +186,13 @@ struct Picker {
 }
 
 impl Picker {
-    /// 展開後の実際のパス
-    fn resolved(&self) -> String {
-        expand_env(&self.path, false)
-    }
-
     /// 描画のときに 1 つだけ取り出す（遅延読み込みの本体）
     fn icon_at(&mut self, index: usize) -> Option<HICON> {
         match self.slots[index] {
             Slot::Loaded(icon) => Some(icon),
             Slot::Failed => None,
             Slot::Untried => {
-                let resolved = PathBuf::from(self.resolved());
-                match extrun::icon::extract(&resolved, index as i32, self.icon_size) {
+                match extrun::icon::extract(&self.resolved, index as i32, self.icon_size) {
                     Some(icon) => {
                         self.slots[index] = Slot::Loaded(icon);
                         Some(icon)
@@ -219,11 +216,29 @@ impl Picker {
     }
 }
 
+/// `:icon` に書かれたパスを、実際のパスに直す
+///
+/// **本体のパーサに `:icon` の行として読ませる。** 別名の解決を自前で書くと、
+/// ここで見えるものとメニューに出るものがずれる。
+fn resolve(prefix: &str, path: &str) -> PathBuf {
+    let text = format!(
+        "{}\r\n[file]\r\nX | X\r\n :icon {},0\r\n",
+        prefix,
+        path.trim()
+    );
+    let icon = config::parse(&text)
+        .config
+        .apps
+        .pop()
+        .and_then(|item| item.icon);
+    PathBuf::from(icon.map(|spec| spec.path).unwrap_or_default())
+}
+
 /// アイコンを選ばせて `パス,番号` を返す
 ///
 /// `current` は今の `:icon` の値（空でもよい）、`app` はメイン画面の
-/// 「起動するアプリ」。取り消したときは `None`。
-pub fn pick(owner: HWND, current: &str, app: &str) -> Option<String> {
+/// 「起動するアプリ」、`prefix` は今ある設定ファイルの本文。取り消したときは `None`。
+pub fn pick(owner: HWND, current: &str, app: &str, prefix: &str) -> Option<String> {
     let spec = config::parse_icon(current);
     let path = if spec.path.is_empty() {
         r"%SystemRoot%\System32\imageres.dll".to_string()
@@ -233,6 +248,8 @@ pub fn pick(owner: HWND, current: &str, app: &str) -> Option<String> {
 
     let mut picker = Picker {
         path,
+        prefix: prefix.to_string(),
+        resolved: PathBuf::new(),
         app: app.trim().to_string(),
         slots: Vec::new(),
         icon_size: 32,
@@ -520,6 +537,7 @@ unsafe fn reload(dialog: HWND, picker: &mut Picker) {
         let grid = GetDlgItem(dialog, ID_GRID as i32);
 
         picker.release();
+        picker.resolved = resolve(&picker.prefix, &picker.path);
 
         // 出す先の DPI に合わせて大きさを決める。渡したビットマップは
         // 自動で拡大されないので、メニューのときと同じ事情
@@ -537,7 +555,7 @@ unsafe fn reload(dialog: HWND, picker: &mut Picker) {
         GetClientRect(grid, &mut rect);
         picker.cols = (rect.right / picker.cell).max(1);
 
-        let count = count_icons(&picker.resolved()) as i32;
+        let count = count_icons(&picker.resolved.to_string_lossy()) as i32;
         picker.slots = vec![Slot::Untried; count as usize];
         picker.rows = count.div_euclid(picker.cols) + i32::from(count.rem_euclid(picker.cols) != 0);
         picker.selected = picker.selected.clamp(0, (count - 1).max(0));
@@ -794,5 +812,20 @@ unsafe fn finish(dialog: HWND, picker: &mut Picker) {
             picker.picked = Some(format!("{},{}", picker.path.trim(), picker.selected));
         }
         EndDialog(dialog, 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 別名と環境変数を本体と同じように解決する() {
+        let 設定 = "@sys = C:\\Windows\\System32\r\n[.txt]\r\nA | a.exe\r\n";
+        assert_eq!(
+            resolve(設定, "@sys\\shell32.dll"),
+            PathBuf::from("C:\\Windows\\System32\\shell32.dll")
+        );
+        assert!(resolve("", "%SystemRoot%\\explorer.exe").exists());
     }
 }

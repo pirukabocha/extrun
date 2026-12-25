@@ -368,7 +368,9 @@ unsafe fn command(hwnd: HWND, app: &mut App, id: u16, notify: u32) -> isize {
                 // 今の値と「起動するアプリ」を渡す。後者は「よく使う」の
                 // 3 つ目（その exe が持っているアイコンを見たいことが多い）
                 let current = get_text(hwnd, ID_ICON);
-                if let Some(picked) = iconpick::pick(hwnd, &current, &app.form.app) {
+                if let Some(picked) =
+                    iconpick::pick(hwnd, &current, &app.form.app, &app.existing.prefix)
+                {
                     set_text(hwnd, ID_ICON, &picked);
                     read_form(hwnd, app);
                     rebuild(hwnd, app);
