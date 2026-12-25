@@ -12,7 +12,7 @@ ExtRun - ファイルやフォルダを素早く適切なアプリケーショ�
 use extrun::config::{self, Config, MenuPosition};
 use extrun::{Target, check, console, menu, preview, show_error_dialog};
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
@@ -143,14 +143,10 @@ fn take_config_path(args: Vec<String>) -> Result<(Option<PathBuf>, Vec<String>),
 }
 
 /// パスを絶対パスに変換（\\?\ プレフィックスなし）
-fn to_absolute_path(path: &PathBuf) -> PathBuf {
-    if path.is_absolute() {
-        path.clone()
-    } else {
-        env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(path)
-    }
+///
+/// `.` や `..` もここで片付ける。残すと `$n` や `$f` が空になる。
+fn to_absolute_path(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// 設定ファイルのパス
@@ -369,6 +365,22 @@ mod tests {
 
     fn take_config(args: &[&str]) -> Result<(Option<PathBuf>, Vec<String>), String> {
         take_config_path(args.iter().map(|s| s.to_string()).collect())
+    }
+
+    /// `..` が残ると、最後の要素から取る `$n` が空になる
+    #[test]
+    fn 相対パスの親フォルダの指定を片付ける() {
+        let here = env::current_dir().expect("取れる");
+        let parent = here.parent().expect("親がある");
+        assert_eq!(to_absolute_path(Path::new("..")), parent);
+        assert_eq!(
+            to_absolute_path(Path::new("..\\x\\a.txt")),
+            parent.join("x\\a.txt")
+        );
+        assert_eq!(
+            to_absolute_path(Path::new("C:\\x\\a.txt")),
+            Path::new("C:\\x\\a.txt")
+        );
     }
 
     #[test]
