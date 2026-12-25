@@ -19,6 +19,7 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::WaitForSingleObject;
 use windows_sys::Win32::UI::Shell::{
     SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
@@ -265,6 +266,13 @@ fn spawn_elevated(
     working_dir: &str,
     keep: bool,
 ) -> Result<Launch, String> {
+    // バッチは `cmd.exe` を明示して起動する（理由は `batch_parameters`）
+    let (program, parameters) = if is_batch_file(exe_path) {
+        (system_cmd(), batch_parameters(exe_path, args)?)
+    } else {
+        (exe_path.to_string_lossy().into_owned(), join_args(args))
+    };
+
     // ShellExecuteEx はシェル拡張に処理を委譲することがあり、STA での COM の
     // 初期化が推奨されている。`:admin` を使う設定でだけ払うコストにするため、
     // 起動時ではなくここで 1 回だけ初期化する
@@ -274,8 +282,8 @@ fn spawn_elevated(
     });
 
     let verb = to_wide_string("runas");
-    let file = to_wide_string(&exe_path.to_string_lossy());
-    let parameters = to_wide_string(&join_args(args));
+    let file = to_wide_string(&program);
+    let parameters_wide = to_wide_string(&parameters);
     let directory = to_wide_string(working_dir);
 
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
@@ -291,10 +299,10 @@ fn spawn_elevated(
     };
     info.lpVerb = verb.as_ptr();
     info.lpFile = file.as_ptr();
-    info.lpParameters = if args.is_empty() {
+    info.lpParameters = if parameters.is_empty() {
         null_mut()
     } else {
-        parameters.as_ptr()
+        parameters_wide.as_ptr()
     };
     info.lpDirectory = directory.as_ptr();
     info.nShow = SW_SHOWNORMAL;
@@ -311,6 +319,67 @@ fn spawn_elevated(
         ERROR_CANCELLED => Ok(Launch::Cancelled),
         code => Err(format!("管理者として起動できません (エラー {})", code)),
     }
+}
+
+/// バッチファイルか
+fn is_batch_file(exe_path: &Path) -> bool {
+    exe_path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd"))
+}
+
+/// Windows に入っている `cmd.exe` のフルパス
+///
+/// 昇格して起動するので、環境変数（`COMSPEC`）や PATH で差し替えられる
+/// 探し方はしない。
+fn system_cmd() -> String {
+    let mut buffer = [0u16; 260];
+    let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    format!("{}\\cmd.exe", String::from_utf16_lossy(&buffer[..len]))
+}
+
+/// バッチを `cmd.exe` に渡すときの引数を組み立てる（`:admin` の経路だけが使う）
+///
+/// `runas` にバッチを直接渡すと、関連付けの `cmd.exe /C "%1" %*` で起動される。
+/// この形は `cmd` の引用符の規則と噛み合わず、**空白を含む名前では起動に失敗し、
+/// `a&b.txt` のような名前では `&` から後ろが管理者権限の別の命令として走る。**
+/// 通常の起動では標準ライブラリが同じ対策をしている（`make_bat_command_line`）
+/// ので、それに合わせる。
+///
+/// - 全体をもう 1 組の引用符で囲む（`/c` は外側の 1 組を剥がす）
+/// - 引数は必ず引用符で囲み、中の `"` は二重にする
+/// - `%` の前に空文字へ展開される `%%cd:~,` を挟み、`%PATH%` のような名前が
+///   展開されるのを防ぐ（`/e:ON` が要る）
+fn batch_parameters(script: &Path, args: &[String]) -> Result<String, String> {
+    let script = script.to_string_lossy();
+    if script.contains(['"', '^', '%']) {
+        return Err("パスに \" ^ % を含むバッチファイルは起動できません".to_string());
+    }
+    if args.iter().any(|arg| arg.contains(['\r', '\n'])) {
+        return Err("改行を含む引数はバッチファイルに渡せません".to_string());
+    }
+
+    let mut out = format!("/e:ON /v:OFF /d /c \"\"{}\"", script);
+    for arg in args {
+        out.push_str(" \"");
+        let mut backslashes = 0;
+        for c in arg.chars() {
+            match c {
+                '"' => {
+                    out.push_str(&"\\".repeat(backslashes));
+                    out.push('"');
+                }
+                '%' => out.push_str("%%cd:~,"),
+                _ => {}
+            }
+            backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+            out.push(c);
+        }
+        out.push_str(&"\\".repeat(backslashes));
+        out.push('"');
+    }
+    out.push('"');
+    Ok(out)
 }
 
 /// 引数の並びを 1 本のコマンドラインにする
@@ -481,6 +550,48 @@ mod tests {
         assert_eq!(join_args(&["-x".into(), String::new()]), "-x \"\"");
 
         assert_eq!(join_args(&[]), "");
+    }
+
+    /// `:admin` のバッチに、記号や空白を含む名前がそのまま届くか
+    ///
+    /// UAC は自動では通せないので、**同じ引数で昇格せずに**実際の `cmd.exe` を
+    /// 走らせて確かめる（組み立てが違うと途中の命令が走る）。
+    #[test]
+    fn バッチに渡す引数は途中で割れない() {
+        use std::os::windows::process::CommandExt;
+
+        let フォルダ = std::env::temp_dir().join(format!("extrun bat {}", std::process::id()));
+        std::fs::create_dir_all(&フォルダ).expect("作れる");
+        let script = フォルダ.join("a&b.bat");
+        std::fs::write(
+            &script,
+            "@echo off\r\n:next\r\nif \"%~1\"==\"\" exit /b\r\necho \"%~1\"\r\nshift\r\ngoto next\r\n",
+        )
+        .expect("書ける");
+
+        let args = [
+            "C:\\a.txt",
+            "C:\\a b.txt",
+            "C:\\a&echo INJECTED&.txt",
+            "C:\\100%PATH%.txt",
+            "C:\\a^b(1).txt",
+        ]
+        .map(String::from);
+        let output = Command::new(system_cmd())
+            .raw_arg(batch_parameters(&script, &args).expect("組み立てられる"))
+            .output();
+        std::fs::remove_dir_all(&フォルダ).ok();
+
+        let stdout = String::from_utf8_lossy(&output.expect("起動できる").stdout).into_owned();
+        let 期待: Vec<String> = args.iter().map(|arg| format!("\"{}\"", arg)).collect();
+        assert_eq!(stdout.lines().collect::<Vec<_>>(), 期待);
+    }
+
+    #[test]
+    fn バッチのパスに展開される文字があれば断る() {
+        assert!(is_batch_file(Path::new("C:\\a.BAT")));
+        assert!(!is_batch_file(Path::new("C:\\a.exe")));
+        assert!(batch_parameters(Path::new("C:\\%x%.bat"), &[]).is_err());
     }
 
     // -----------------------------------------------------------------
