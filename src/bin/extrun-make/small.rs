@@ -148,7 +148,7 @@ unsafe extern "system" fn ask_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             edits::enable_select_all(hwnd);
             if !ask.choices.is_empty() {
                 // 先頭の行は「まだ選んでいない」。いまの値に合うものがあれば選んでおく
-                let mut labels = vec!["よく使うものから選ぶ…".to_string()];
+                let mut labels = vec!["よく使うものから選ぶ...".to_string()];
                 labels.extend(ask.choices.iter().map(|(label, _)| label.clone()));
                 combo_fill(hwnd, ID_CHOICES, &labels);
                 let current = ask

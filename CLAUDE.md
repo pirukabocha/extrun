@@ -63,7 +63,7 @@ extrun.exe --help              # 使い方
 
 **中身は `src/lib.rs`（ライブラリ）にあり、`src/main.rs` は引数を読んで呼び分けるだけの入口。** 引数の解釈（`take_options` / `take_config_path` / `Overrides`）だけが実行ファイル固有なので `main.rs` に残し、`Target` と `show_error_dialog` は複数のモジュールから参照されるので `lib.rs` に置く。ライブラリに切り出してあるのは、設定ファイルを管理する 2 つ目の実行ファイル（`extrun-make`）が、**エスケープの規則（`text.rs`）とコマンドラインの組み立て（`invoke::resolve_invocations`）を同じ実装のまま呼ぶ**ため。書き直すと「`SPECIALS` が 2 か所に分かれて片方だけ直す」事故をプロセスをまたいで再現することになり、ライブプレビューも「表示と実行がずれない」という不変条件の外側に出る。
 
-- **`pub mod` にするのは外から実際に呼ばれているものだけ**（`main.rs` が使う `check` / `config` / `console` / `menu` / `preview` と、`extrun-make` のために開けた `dialog` / `filter` / `icon` / `placeholder` / `text`。開けた理由は `lib.rs` に 1 つずつ書いてある）。残りは `pub(crate) mod` に留める。全部を `pub` にすると使われなくなった関数への `dead_code` 警告が出なくなり、消し忘れが静かに残る。必要になった時点で 1 つずつ開け、**なぜ外から要るのかを添える**。
+- **`pub mod` にするのは外から実際に呼ばれているものだけ**（`main.rs` が使う `check` / `config` / `console` / `menu` / `preview`（`menu` は `extrun-make` の「メニューを見る」も使う）と、`extrun-make` のために開けた `dialog` / `filter` / `icon` / `placeholder` / `text`。開けた理由は `lib.rs` に 1 つずつ書いてある）。残りは `pub(crate) mod` に留める。全部を `pub` にすると使われなくなった関数への `dead_code` 警告が出なくなり、消し忘れが静かに残る。必要になった時点で 1 つずつ開け、**なぜ外から要るのかを添える**。
 - **ライブラリになったのでドキュメントの ```` ``` ```` が doctest として走る。** 言語名の無いフェンスは Rust として compile されるので、コードでない図には ```` ```text ```` と書く（`dialog.rs` の `DLGTEMPLATE` の図がこれで落ちた）。
 
 データの流れ:

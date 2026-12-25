@@ -40,8 +40,20 @@ const FIRST_ID: usize = 1000;
 /// 「閉じる」の ID（`FIRST_ID` より小さいので、選ばれても何も実行されない）
 const CLOSE_ID: usize = 1;
 
-/// メニューを作成して表示
+/// メニューを表示して、選ばれたものを実行する
 pub fn create_and_show_menu(config: &Config, targets: &[Target]) {
+    show_menu(config, targets, |action| {
+        execute_command(action.item, targets, action.delay, action.confirm_over);
+    });
+}
+
+/// 同じメニューを出すだけで、選んでも何も実行しない（設定づくりの見た目の確認用）
+pub fn show_menu_only(config: &Config, targets: &[Target]) {
+    show_menu(config, targets, |_| {});
+}
+
+/// メニューを組み立てて表示し、選ばれたものを `chosen` に渡す
+fn show_menu(config: &Config, targets: &[Target], chosen: impl FnOnce(&MenuAction)) {
     // 自分が前面に出る前の前面ウィンドウ。表示位置の基準に使うので、
     // SetForegroundWindow より前に取らないと自分自身になってしまう
     let owner = unsafe { GetForegroundWindow() };
@@ -159,7 +171,7 @@ pub fn create_and_show_menu(config: &Config, targets: &[Target]) {
         .checked_sub(FIRST_ID)
         .and_then(|index| actions.get(index))
     {
-        execute_command(action.item, targets, action.delay, action.confirm_over);
+        chosen(action);
     }
 
     // ウィンドウを破棄

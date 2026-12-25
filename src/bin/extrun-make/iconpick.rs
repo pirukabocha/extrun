@@ -324,7 +324,7 @@ fn build_template() -> Vec<u32> {
         BUTTON_HEIGHT,
         ID_BROWSE,
         ATOM_BUTTON,
-        "参照…",
+        "参照...",
     );
 
     static_text(&mut words, MARGIN, y_preset_label, content, "よく使う");

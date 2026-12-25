@@ -431,7 +431,7 @@ fn column1(words: &mut Vec<u16>, top: i16) {
         BUTTON_HEIGHT,
         ID_APP_BROWSE,
         ATOM_BUTTON,
-        "参照…",
+        "参照...",
     );
     y += EDIT_H + LOOSE;
 
@@ -711,7 +711,7 @@ fn column3(words: &mut Vec<u16>, top: i16, elastic: Elastic) {
         BUTTON_HEIGHT,
         ID_TRY_BROWSE,
         ATOM_BUTTON,
-        "参照…",
+        "参照...",
     );
     y += EDIT_H + LOOSE;
 
@@ -904,7 +904,7 @@ fn detail(words: &mut Vec<u16>, top: i16, decor: &mut u16) {
         BUTTON_HEIGHT,
         ID_ICON_PICK,
         ATOM_BUTTON,
-        "選ぶ…",
+        "選ぶ...",
     );
     y += EDIT_H + 3;
     decor_hint(
@@ -913,7 +913,7 @@ fn detail(words: &mut Vec<u16>, top: i16, decor: &mut u16) {
         &mut y,
         COL_W - 12,
         decor,
-        "「選ぶ…」で一覧から選べます（番号を数えなくてよい）",
+        "「選ぶ...」で一覧から選べます（番号を数えなくてよい）",
     );
 
     // --- 別名 ---

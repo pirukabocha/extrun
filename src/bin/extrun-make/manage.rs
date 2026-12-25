@@ -20,11 +20,13 @@ use std::ptr::null_mut;
 use extrun::config::{self, MenuItem};
 use extrun::dialog::*;
 use extrun::text::escape_name;
-use extrun::{Target, check, filter};
+use extrun::{Target, check, filter, menu};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
 use windows_sys::Win32::UI::Controls::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_DELETE};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, IsWindowEnabled, SetFocus, VK_DELETE,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::doc::{Block, Document, Kind};
@@ -41,6 +43,7 @@ const ID_MULTI: u16 = 101;
 const ID_TREE: u16 = 102;
 const ID_DETAIL: u16 = 103;
 const ID_STATUS: u16 = 104;
+const ID_SHOW_MENU: u16 = 105;
 
 const ID_ADD_ITEM: u16 = 110;
 const ID_ADD_SUBMENU: u16 = 111;
@@ -66,6 +69,13 @@ const ID_SAVE: u16 = 134;
 ///
 /// 木を作り直している最中にも通知が飛んでくるので、その場では処理しない。
 const WM_SELECTED: u32 = WM_APP;
+/// 「拡張子」の一覧から選ばれた
+///
+/// `CBN_SELCHANGE` の時点では欄の文字がまだ前のままなので、投げ直してから読む。
+const WM_VIEW_PICKED: u32 = WM_APP + 1;
+
+/// 「拡張子」の一覧の先頭（選ぶと欄を空にする）
+const WHOLE: &str = "設定ファイル全体";
 
 // --- 寸法（ダイアログ単位）---
 const TREE_W: i16 = 330;
@@ -88,8 +98,6 @@ struct App {
     warnings: Vec<(usize, String)>,
     /// 木に並んでいるもの（項目の位置と、木の側の目印）
     nodes: Vec<(usize, HTREEITEM)>,
-    /// 「表示」に並ぶ対象の種類（先頭の「全体」を除く）
-    kinds: Vec<String>,
 }
 
 impl App {
@@ -109,7 +117,6 @@ impl App {
             broken: (!errors.is_empty()).then(|| errors.join("\r\n")),
             warnings: Vec::new(),
             nodes: Vec::new(),
-            kinds: Vec::new(),
         }
     }
 
@@ -223,13 +230,14 @@ fn template() -> Vec<u32> {
     let text = |words: &mut Vec<u16>, x, y, width, id, text: &str| {
         push_item(words, STYLE_STATIC, x, y, width, 9, id, ATOM_STATIC, text);
     };
-    text(&mut words, MARGIN, MARGIN + 3, 24, u16::MAX, "表示");
+    text(&mut words, MARGIN, MARGIN + 3, 28, u16::MAX, "拡張子");
     push_item(
         &mut words,
-        STYLE_COMBOBOX,
-        MARGIN + 26,
+        // 打ち込めて、一覧からも選べる
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | (CBS_DROPDOWN | CBS_AUTOHSCROLL) as u32,
+        MARGIN + 28,
         MARGIN,
-        190,
+        150,
         BUTTON_HEIGHT + 12 * 14,
         ID_VIEW,
         ATOM_COMBOBOX,
@@ -238,13 +246,24 @@ fn template() -> Vec<u32> {
     push_item(
         &mut words,
         STYLE_CHECK,
-        MARGIN + 224,
+        MARGIN + 184,
         MARGIN + 2,
-        TREE_W - 224,
+        76,
         10,
         ID_MULTI,
         ATOM_BUTTON,
         "2 つ以上選んだとき",
+    );
+    push_item(
+        &mut words,
+        STYLE_BUTTON,
+        MARGIN + TREE_W - 66,
+        MARGIN,
+        66,
+        BUTTON_HEIGHT,
+        ID_SHOW_MENU,
+        ATOM_BUTTON,
+        "メニューを見る",
     );
     push_item(
         &mut words,
@@ -270,27 +289,27 @@ fn template() -> Vec<u32> {
         (
             "追加",
             &[
-                &[(ID_ADD_ITEM, "項目…")],
-                &[(ID_ADD_SUBMENU, "サブメニュー…")],
+                &[(ID_ADD_ITEM, "項目...")],
+                &[(ID_ADD_SUBMENU, "サブメニュー...")],
                 &[(ID_ADD_SEPARATOR, "区切り線")],
-                &[(ID_ADD_SECTION, "拡張子の見出し…")],
+                &[(ID_ADD_SECTION, "拡張子の見出し...")],
             ],
         ),
         (
             "選んでいるもの",
             &[
-                &[(ID_EDIT, "編集…")],
-                &[(ID_EDIT_TEXT, "文字のまま編集…")],
+                &[(ID_EDIT, "編集...")],
+                &[(ID_EDIT_TEXT, "文字のまま編集...")],
                 &[(ID_UP, "↑ 上へ"), (ID_DOWN, "↓ 下へ")],
-                &[(ID_MOVE, "別の場所へ移す…")],
+                &[(ID_MOVE, "別の場所へ移す...")],
                 &[(ID_DUPLICATE, "複製"), (ID_DELETE, "削除")],
             ],
         ),
         (
             "設定ファイル全体",
             &[
-                &[(ID_SETTINGS, "全体設定…")],
-                &[(ID_ALIASES, "別名…")],
+                &[(ID_SETTINGS, "全体設定...")],
+                &[(ID_ALIASES, "別名...")],
                 &[(ID_OPEN, "テキストで開く"), (ID_RELOAD, "読み直す")],
             ],
         ),
@@ -370,6 +389,13 @@ unsafe extern "system" fn dialog_proc(
             WM_INITDIALOG => {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, lparam);
                 let app = &mut *(lparam as *mut App);
+                let cue = to_wide("設定ファイル全体（.png などで絞り込み）");
+                SendMessageW(
+                    GetDlgItem(hwnd, ID_VIEW as i32),
+                    CB_SETCUEBANNER,
+                    0,
+                    cue.as_ptr() as LPARAM,
+                );
                 show_all(hwnd, app, None);
                 SetFocus(GetDlgItem(hwnd, ID_TREE as i32));
                 0
@@ -400,7 +426,7 @@ unsafe extern "system" fn dialog_proc(
                 0
             }
 
-            WM_COMMAND | WM_SELECTED => {
+            WM_COMMAND | WM_SELECTED | WM_VIEW_PICKED => {
                 let app = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
                 if app.is_null() {
                     return 0;
@@ -408,6 +434,14 @@ unsafe extern "system" fn dialog_proc(
                 let app = &mut *app;
                 if msg == WM_SELECTED {
                     show_selection(hwnd, app);
+                    return 1;
+                }
+                if msg == WM_VIEW_PICKED {
+                    if get_text(hwnd, ID_VIEW) == WHOLE {
+                        set_text(hwnd, ID_VIEW, "");
+                    }
+                    let selected = selection(hwnd, app);
+                    show_tree(hwnd, app, selected);
                     return 1;
                 }
                 command(
@@ -426,10 +460,21 @@ unsafe extern "system" fn dialog_proc(
 
 fn command(hwnd: HWND, app: &mut App, id: u16, notify: u32) {
     if id == ID_VIEW {
-        if notify == CBN_SELCHANGE {
-            let selected = selection(hwnd, app);
-            show_tree(hwnd, app, selected);
+        match notify {
+            CBN_SELCHANGE => {
+                unsafe { PostMessageW(hwnd, WM_VIEW_PICKED, 0, 0) };
+            }
+            CBN_EDITCHANGE => {
+                let selected = selection(hwnd, app);
+                show_tree(hwnd, app, selected);
+            }
+            _ => {}
         }
+        return;
+    }
+    // 拡張子を打って Enter を押したら、編集を開かずに一覧へ移る
+    if id == ID_EDIT && unsafe { GetParent(GetFocus()) == GetDlgItem(hwnd, ID_VIEW as i32) } {
+        unsafe { SetFocus(GetDlgItem(hwnd, ID_TREE as i32)) };
         return;
     }
     // ダブルクリックや Delete キーは、灰色のボタンの代わりにも飛んでくる
@@ -440,6 +485,7 @@ fn command(hwnd: HWND, app: &mut App, id: u16, notify: u32) {
     let selected = selection(hwnd, app);
     match id {
         ID_MULTI => show_tree(hwnd, app, selected),
+        ID_SHOW_MENU => show_menu(hwnd, app),
         ID_ADD_ITEM => add_item(hwnd, app, selected),
         ID_ADD_SUBMENU => add_submenu(hwnd, app, selected),
         ID_ADD_SEPARATOR => add_block(hwnd, app, selected, "---"),
@@ -538,7 +584,7 @@ fn add_block(hwnd: HWND, app: &mut App, selected: Option<usize>, body: &str) {
     let Some((at, depth)) = app.doc.slot(selected) else {
         warn(
             hwnd,
-            "先に「拡張子の見出し…」を追加してください。\n項目は、どの拡張子で表示するかを決める見出しの下に入ります。",
+            "先に「拡張子の見出し...」を追加してください。\n項目は、どの拡張子で表示するかを決める見出しの下に入ります。",
         );
         return;
     };
@@ -709,7 +755,7 @@ fn check_text(kind: Kind, text: &str) -> Result<(), String> {
     match kind {
         Kind::Item(depth) => match config::read_item(text) {
             Some(item) if item.depth == depth => Ok(()),
-            Some(_) => Err("行頭の > の数は変えられません。\n階層を変えるには「別の場所へ移す…」を使ってください。".into()),
+            Some(_) => Err("行頭の > の数は変えられません。\n階層を変えるには「別の場所へ移す...」を使ってください。".into()),
             None => Err("1 つの項目として読めません。\n項目を増やすには、一覧の「追加」を使ってください。".into()),
         },
         _ => {
@@ -912,7 +958,7 @@ fn edit_settings(hwnd: HWND, app: &mut App) {
             "メニュー全体に効く設定です。",
             &rows,
             Some(row),
-            &["変更…"],
+            &["変更..."],
         );
         let Some((_, Some(index))) = picked else {
             return;
@@ -972,9 +1018,9 @@ fn edit_aliases(hwnd: HWND, app: &mut App) {
             Some(row.min(rows.len().saturating_sub(1))),
             // 先頭はダブルクリックと Enter でも動く。別名が無ければ追加だけ
             if rows.is_empty() {
-                &["追加…"]
+                &["追加..."]
             } else {
-                &["編集…", "追加…", "削除"]
+                &["編集...", "追加...", "削除"]
             },
         );
         let Some((button, picked)) = picked else {
@@ -1141,24 +1187,21 @@ fn close(hwnd: HWND, app: &mut App) {
 /// 「表示」の一覧から作り直す
 fn show_all(hwnd: HWND, app: &mut App, selected: Option<usize>) {
     let parsed = config::parse(&app.doc.render());
-    let view = unsafe { combo_selection(hwnd, ID_VIEW) };
-    let current = usize::try_from(view - 1)
-        .ok()
-        .and_then(|index| app.kinds.get(index).cloned());
-
-    app.kinds = kinds(&parsed.config.apps);
-    let mut labels = vec!["設定ファイル全体（並べ替えはここで）".to_string()];
-    labels.extend(app.kinds.iter().map(|kind| match kind.as_str() {
-        "file" => "拡張子の無いファイルを選んだときのメニュー".to_string(),
-        "folder" => "フォルダを選んだときのメニュー".to_string(),
-        kind => format!("{} を選んだときのメニュー", kind),
-    }));
-    let row = current
-        .and_then(|kind| app.kinds.iter().position(|other| *other == kind))
-        .map_or(0, |index| index as i32 + 1);
+    let typed = unsafe { get_text(hwnd, ID_VIEW) };
+    let mut labels = vec![WHOLE.to_string()];
+    labels.extend(
+        kinds(&parsed.config.apps)
+            .into_iter()
+            .map(|kind| match kind.as_str() {
+                "file" => "file（拡張子の無いファイル）".to_string(),
+                "folder" => "folder（フォルダ）".to_string(),
+                _ => kind,
+            }),
+    );
     unsafe {
+        // 一覧を作り直すと欄も空になる
         combo_fill(hwnd, ID_VIEW, &labels);
-        combo_select(hwnd, ID_VIEW, row);
+        set_text(hwnd, ID_VIEW, &typed);
     }
 
     // `--check` と同じ警告を、項目に結び付けておく
@@ -1171,7 +1214,7 @@ fn show_all(hwnd: HWND, app: &mut App, selected: Option<usize>) {
             // 作ったばかりのサブメニュー。「パスがない」では何をすればよいか読めない
             let empty = diag.message.starts_with("実行するパスがありません");
             let message = if empty && app.doc.is_parent(index) {
-                "まだ中に項目がありません。これを選んだまま「項目…」を押すと追加できます"
+                "まだ中に項目がありません。これを選んだまま「項目...」を押すと追加できます"
                     .to_string()
             } else {
                 diag.message
@@ -1229,7 +1272,7 @@ fn whole(doc: &Document) -> Vec<Node> {
 }
 
 /// その対象を選んだときに、実際に出るメニューの形
-fn menu_for(doc: &Document, kind: &str, multi: bool) -> Vec<Node> {
+fn menu_for(doc: &Document, targets: &[Target]) -> Vec<Node> {
     fn convert(items: &[MenuItem], doc: &Document) -> Vec<Node> {
         items
             .iter()
@@ -1241,14 +1284,9 @@ fn menu_for(doc: &Document, kind: &str, multi: bool) -> Vec<Node> {
             })
             .collect()
     }
-    let target = Target {
-        file_type: kind.to_string(),
-        path: PathBuf::new(),
-    };
-    let targets = vec![target; if multi { 2 } else { 1 }];
     let parsed = config::parse(&doc.render());
     convert(
-        &filter::filter_menu_items(&parsed.config.apps, &targets),
+        &filter::filter_menu_items(&parsed.config.apps, targets),
         doc,
     )
 }
@@ -1290,17 +1328,76 @@ fn names(doc: &Document) -> Vec<String> {
     names
 }
 
-fn view(hwnd: HWND, app: &App) -> Option<&str> {
-    let row = unsafe { combo_selection(hwnd, ID_VIEW) };
-    let index = usize::try_from(row - 1).ok()?;
-    app.kinds.get(index).map(String::as_str)
+/// 「拡張子」の欄に書かれた種類（空なら設定ファイル全体）
+fn view(hwnd: HWND) -> Vec<String> {
+    parse_kinds(&unsafe { get_text(hwnd, ID_VIEW) })
+}
+
+/// 打ち込まれた文字を対象の種類に直す
+///
+/// `png` も `*.png` も `写真.PNG` も `.png` と読む。括弧から後ろは一覧に
+/// 添えてある説明なので捨てる。
+fn parse_kinds(text: &str) -> Vec<String> {
+    let mut kinds: Vec<String> = Vec::new();
+    for word in text.split([' ', '　', ',', ';', '、']) {
+        let word = word.split('（').next().unwrap_or("").to_lowercase();
+        let kind = match (word.as_str(), word.rsplit('.').next()) {
+            ("file" | "folder", _) => word,
+            (_, Some(ext)) if !ext.is_empty() => format!(".{}", ext),
+            _ => continue,
+        };
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    kinds
+}
+
+/// 種類ごとに 1 つずつ選んだことにする（`multi` なら 1 種類でも 2 つ）
+fn targets_of(kinds: &[String], multi: bool) -> Vec<Target> {
+    let mut targets: Vec<Target> = kinds
+        .iter()
+        .map(|kind| Target {
+            file_type: kind.clone(),
+            path: PathBuf::new(),
+        })
+        .collect();
+    if multi && targets.len() == 1 {
+        targets.push(targets[0].clone());
+    }
+    targets
+}
+
+/// 今の内容（未保存のものも含む）で、実際のメニューを出す
+fn show_menu(hwnd: HWND, app: &App) {
+    let targets = targets_of(&view(hwnd), unsafe { checked(hwnd, ID_MULTI) });
+    if targets.is_empty() {
+        warn(
+            hwnd,
+            "どの拡張子のメニューを見るかを、左の「拡張子」に入れてください。\n例: .png　　.png .jpg（種類の違うものを一緒に選んだとき）",
+        );
+        unsafe { SetFocus(GetDlgItem(hwnd, ID_VIEW as i32)) };
+        return;
+    }
+    let config = config::parse(&app.doc.render()).config;
+    if filter::filter_menu_items(&config.apps, &targets).is_empty() {
+        warn(hwnd, &filter::empty_menu_message(&targets));
+        return;
+    }
+    menu::show_menu_only(&config, &targets);
+    // メニューは見えないウィンドウが前面に出て開くので、戻ってくる
+    unsafe { SetForegroundWindow(hwnd) };
 }
 
 fn show_tree(hwnd: HWND, app: &mut App, selected: Option<usize>) {
-    let roots = match view(hwnd, app) {
-        _ if app.broken.is_some() => Vec::new(),
-        None => whole(&app.doc),
-        Some(kind) => menu_for(&app.doc, kind, unsafe { checked(hwnd, ID_MULTI) }),
+    let kinds = view(hwnd);
+    let roots = if app.broken.is_some() {
+        Vec::new()
+    } else if kinds.is_empty() {
+        whole(&app.doc)
+    } else {
+        let multi = unsafe { checked(hwnd, ID_MULTI) };
+        menu_for(&app.doc, &targets_of(&kinds, multi))
     };
     let names = names(&app.doc);
     let warned: HashSet<usize> = app.warnings.iter().map(|(index, _)| *index).collect();
@@ -1333,7 +1430,8 @@ fn show_tree(hwnd: HWND, app: &mut App, selected: Option<usize>) {
         if let Some((_, handle)) = target {
             SendMessageW(tree, TVM_ENSUREVISIBLE, 0, *handle as LPARAM);
         }
-        enable(hwnd, ID_MULTI, view(hwnd, app).is_some());
+        // 2 種類以上なら、もともと 2 つ以上選んでいる
+        enable(hwnd, ID_MULTI, kinds.len() == 1);
     }
     show_selection(hwnd, app);
     show_status(hwnd, app);
@@ -1426,7 +1524,8 @@ fn show_selection(hwnd: HWND, app: &App) {
     let selected = selection(hwnd, app);
     let usable = app.broken.is_none();
     // 絞り込んだ表示では、隣に見えているものが設定ファイルの上では離れている
-    let whole = view(hwnd, app).is_none();
+    let kinds = view(hwnd);
+    let whole = kinds.is_empty();
 
     let detail = match (&app.broken, selected) {
         (Some(errors), _) => format!(
@@ -1441,11 +1540,11 @@ fn show_selection(hwnd: HWND, app: &App) {
             out.push_str(&app.doc.blocks[index].text());
             out
         }
-        (None, None) if view(hwnd, app).is_some() => {
-            "この対象で表示される項目はありません。".to_string()
+        (None, None) if !whole => {
+            filter::empty_menu_message(&targets_of(&kinds, false)).replace('\n', "\r\n")
         }
         (None, None) => {
-            "まだ何もありません。「拡張子の見出し…」で、どの拡張子のメニューを作るかを決めてください。"
+            "まだ何もありません。「拡張子の見出し...」で、どの拡張子のメニューを作るかを決めてください。"
                 .to_string()
         }
     };
@@ -1460,6 +1559,8 @@ fn show_selection(hwnd: HWND, app: &App) {
             ID_ADD_SECTION,
             ID_SETTINGS,
             ID_ALIASES,
+            ID_VIEW,
+            ID_SHOW_MENU,
         ] {
             enable(hwnd, id, usable);
         }
@@ -1474,15 +1575,14 @@ fn show_selection(hwnd: HWND, app: &App) {
         enable(hwnd, ID_OPEN, app.store.exists());
 
         // 押したボタンが灰色になると、キーボードの行き先が無くなる
-        let focus = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus();
-        if focus.is_null() || !is_enabled(hwnd, GetDlgCtrlID(focus) as u16) {
+        let focus = GetFocus();
+        if focus.is_null() || IsWindowEnabled(focus) == 0 {
             SetFocus(GetDlgItem(hwnd, ID_TREE as i32));
         }
     }
 }
 
 fn is_enabled(hwnd: HWND, id: u16) -> bool {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
     unsafe { IsWindowEnabled(GetDlgItem(hwnd, id as i32)) != 0 }
 }
 
@@ -1544,16 +1644,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn 拡張子は打ちやすい書き方でも読める() {
+        assert_eq!(parse_kinds("png"), [".png"]);
+        assert_eq!(
+            parse_kinds("*.PNG, .jpg　写真.png folder（フォルダ） file"),
+            [".png", ".jpg", "folder", "file"]
+        );
+        assert!(parse_kinds("").is_empty());
+        assert!(parse_kinds(" . ").is_empty());
+    }
+
     /// メニューに出るものと同じ絞り込みを通す
     #[test]
     fn 対象を選ぶと実際のメニューの形になる() {
+        fn メニュー(doc: &Document, text: &str, multi: bool) -> Vec<Node> {
+            menu_for(doc, &targets_of(&parse_kinds(text), multi))
+        }
         let doc = Document::parse(見本);
         assert_eq!(
-            形(&doc, &menu_for(&doc, ".jpg", false)),
+            形(&doc, &メニュー(&doc, ".jpg", false)),
             "開く, 変換(PNG に   [-.png]), ────────, メモ"
         );
-        assert!(形(&doc, &menu_for(&doc, ".jpg", true)).contains("まとめて"));
-        assert_eq!(形(&doc, &menu_for(&doc, ".txt", false)), "メモ");
+        assert!(形(&doc, &メニュー(&doc, ".jpg", true)).contains("まとめて"));
+        assert_eq!(形(&doc, &メニュー(&doc, ".txt", false)), "メモ");
+        // 種類を混ぜると、すべてに当てはまるものだけ。2 つ以上なので :when multi も出る
+        assert_eq!(
+            形(&doc, &メニュー(&doc, ".png .jpg", false)),
+            "開く, ────────, まとめて, メモ"
+        );
+        assert_eq!(形(&doc, &メニュー(&doc, ".png .txt", false)), "メモ");
     }
 
     #[test]
