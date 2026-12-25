@@ -2,7 +2,8 @@
 コンソールへの出力
 
 本体は /SUBSYSTEM:WINDOWS でビルドされるため、そのままでは標準出力がどこにも
-繋がらない。`--check` のときだけ次の順で出力先を確保する。
+繋がらない。`--check` / `--preview` / `--version` / `--help` のときだけ、
+次の順で出力先を確保する。
 
 1. 標準出力ハンドル（コンソールから起動された場合やリダイレクトされた場合）
 2. 親プロセスのコンソールに `AttachConsole` して `CONOUT$` を開く
@@ -54,7 +55,7 @@ fn acquire_handle() -> Option<HANDLE> {
 /// コンソールへ文字列を出力する（確保できなければダイアログ表示）
 pub fn print(text: &str) {
     let Some(handle) = acquire_handle() else {
-        crate::show_error_dialog("ExtRun --check", text);
+        crate::show_error_dialog("ExtRun", text);
         return;
     };
 
