@@ -1059,6 +1059,18 @@ fn build_menu(stmts: &[Stmt], aliases: &mut Aliases, diags: &mut Vec<Diag>) -> C
 
                 close_submenus(&mut stack, depth, &mut root);
 
+                // 区切り線は子を持てない。黙って受けると、子ごとメニューから消える
+                if let Some(parent) = stack.last().filter(|parent| parent.is_separator()) {
+                    diags.push(Diag::error(
+                        item.line,
+                        format!(
+                            "{}行目の区切り線（---）の下にサブメニューの項目があります（サブメニューの途中の区切り線には {} を付けます）",
+                            parent.line,
+                            ">".repeat(depth)
+                        ),
+                    ));
+                }
+
                 let inherited = match stack.last() {
                     Some(parent) => parent.extensions.clone(),
                     None => section_ext.clone(),
@@ -2162,6 +2174,18 @@ mod tests {
         let config = parse_ok("[file]\nA | C:\\a.exe\n--- [folder .mp3]\nB | C:\\b.exe");
         assert!(config.apps[1].is_separator());
         assert_eq!(config.apps[1].extensions, vec!["folder", ".mp3"]);
+    }
+
+    /// `>` を付け忘れた区切り線が親になると、続く子がメニューから黙って消える
+    #[test]
+    fn セパレーターの下の子はエラーになる() {
+        let parsed = parse("[.txt]\n圧縮\n> A | a.exe\n---\n> B | b.exe\n> C | c.exe");
+        let errors: Vec<_> = parsed.errors().collect();
+        assert_eq!(errors.len(), 2, "{:?}", errors);
+        assert_eq!(errors[0].line, 5);
+        assert!(errors[0].message.contains("4行目の区切り線"));
+
+        assert!(!parse("[.txt]\n圧縮\n> A | a.exe\n> ---\n> B | b.exe").has_error());
     }
 
     #[test]
