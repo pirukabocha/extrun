@@ -30,7 +30,7 @@
 
 use extrun::config::{self, MenuItem, Severity};
 use extrun::placeholder::RunContext;
-use extrun::{Target, filter, preview};
+use extrun::{Target, check, filter, preview};
 use std::path::{Path, PathBuf};
 
 /// 試す対象の既定値
@@ -178,11 +178,16 @@ pub fn describe(
     // **作った行への警告だけを出す。** 設定ファイル全体の警告を並べると、
     // このツールで作ったものと関係のない指摘で埋まる
     if let Some(range) = made.clone() {
-        let warnings: Vec<&config::Diag> = parsed
+        let mut warnings: Vec<config::Diag> = parsed
             .diags
             .iter()
             .filter(|diag| diag.severity == Severity::Warning && range.contains(&diag.line))
+            .cloned()
             .collect();
+        // 名前だけ入れた段階では「パスがない」と言わない（下の本文に出る）
+        if !item.path.is_empty() {
+            check::collect_item_diags(&parsed.config.apps, &range, &mut warnings);
+        }
         if !warnings.is_empty() {
             for diag in warnings {
                 out.push_str(&format!("警告　{}\r\n", diag.message));
@@ -509,6 +514,18 @@ mod tests {
             Count::One,
         );
         assert!(本文.contains("警告"), "{}", 本文);
+    }
+
+    /// 項目ごとの検査も `--check` と同じものを通す
+    #[test]
+    fn 起動できない書き方への警告を出す() {
+        let 本文 = describe(
+            "[.png]\r\n\r\n+ X | C:\\t\\a.ps1 | -i$p\r\n",
+            r"C:\photo\a.png",
+            Count::Three,
+        );
+        assert!(本文.contains("スクリプトは直接起動できません"), "{}", 本文);
+        assert!(本文.contains("$p が引数の一部"), "{}", 本文);
     }
 
     /// 設定ファイル側の警告まで並べると、関係のない指摘で埋まる
