@@ -516,7 +516,8 @@ unsafe fn sync_enabled(hwnd: HWND, form: &Form) {
 
         // 「貼り先のセクションのまま使う」は拡張子を書かないので、
         // 打てるままにしておくと「書いたのに効かない」ことになる
-        let uses_extensions = form.ext_style != ExtStyle::Inherit;
+        // （今あるサブメニューに入れるときは書き方の指定が効かず、必ず書き出す）
+        let uses_extensions = !choosable || form.ext_style != ExtStyle::Inherit;
         enable(hwnd, ID_EXT_KIND, uses_extensions);
         enable(hwnd, ID_EXT, uses_extensions);
 
