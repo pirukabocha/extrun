@@ -207,11 +207,11 @@ impl PathPlaceholders {
                 .file_stem()
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_default();
-            let without_ext = if !parent.is_empty() && !stem.is_empty() {
-                format!("{}\\{}", parent, stem)
-            } else {
-                stem.clone()
-            };
+            // 自前で `\` を挟むと、ドライブ直下（親が `D:\`）で二重になる
+            let without_ext = path
+                .file_stem()
+                .map(|s| path.with_file_name(s).to_string_lossy().to_string())
+                .unwrap_or_default();
 
             PathPlaceholders {
                 p: path_str,
@@ -417,6 +417,13 @@ mod tests {
     /// 時刻を固定した実行時コンテキスト（2026-08-15 土曜 14:03:05）
     fn ctx() -> RunContext {
         RunContext::for_test()
+    }
+
+    #[test]
+    fn ドライブ直下でも区切りは二重にならない() {
+        let ph = PathPlaceholders::from_path(Path::new("D:\\存在しない.mp4"));
+        assert_eq!(ph.replace("$-p.jpg", &ctx()), "D:\\存在しない.jpg");
+        assert_eq!(ph.d, "D:\\");
     }
 
     #[test]
